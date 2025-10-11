@@ -4,16 +4,105 @@
 """
 
 import json
-from PyQt6.QtWidgets import (QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, 
+from PyQt6.QtWidgets import (QMainWindow, QVBoxLayout, QHBoxLayout, QGridLayout, QWidget, 
                             QStatusBar, QMenuBar, QFileDialog, QMessageBox,
-                            QDockWidget, QTextEdit, QLabel, QSplitter)
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QAction, QKeySequence
+                            QDockWidget, QTextEdit, QLabel, QSplitter, QToolBar,
+                            QToolButton, QFrame, QMenu, QPushButton, QScrollArea,
+                            QButtonGroup, QSpinBox, QComboBox, QCheckBox, QDoubleSpinBox,
+                            QLayout, QSizePolicy)
+from PyQt6.QtCore import Qt, QTimer, QRect, QSize, QPoint
+from PyQt6.QtGui import QAction, QKeySequence, QColor, QImage, QPainter
 
 from core.canvas import Canvas
-from gui.toolbar import DrawingToolBar, FileToolBar, EditToolBar
 from gui.layer_manager import LayerManager
 from gui.property_panel import PropertyPanel as DetailedPropertyPanel
+from gui.color_button import ColorButton
+from gui.icons import get_toolbar_icon
+from gui.styles import get_style
+
+
+class FlowLayout(QLayout):
+    """流式布局，支持自动换行"""
+    
+    def __init__(self, parent=None, margin=0, spacing=-1):
+        super().__init__(parent)
+        if parent is not None:
+            self.setContentsMargins(margin, margin, margin, margin)
+        self.setSpacing(spacing)
+        self.item_list = []
+
+    def __del__(self):
+        item = self.takeAt(0)
+        while item:
+            item = self.takeAt(0)
+
+    def addItem(self, item):
+        self.item_list.append(item)
+
+    def count(self):
+        return len(self.item_list)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self.item_list):
+            return self.item_list[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self.item_list):
+            return self.item_list.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        height = self.do_layout(QRect(0, 0, width, 0), True)
+        return height
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self.do_layout(rect, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self.item_list:
+            size = size.expandedTo(item.minimumSize())
+        size += QSize(2 * self.contentsMargins().top(), 2 * self.contentsMargins().top())
+        return size
+
+    def do_layout(self, rect, test_only):
+        x = rect.x()
+        y = rect.y()
+        line_height = 0
+        spacing = self.spacing()
+
+        for item in self.item_list:
+            widget = item.widget()
+            space_x = spacing + widget.style().layoutSpacing(
+                QSizePolicy.ControlType.PushButton, QSizePolicy.ControlType.PushButton, Qt.Orientation.Horizontal)
+            space_y = spacing + widget.style().layoutSpacing(
+                QSizePolicy.ControlType.PushButton, QSizePolicy.ControlType.PushButton, Qt.Orientation.Vertical)
+            
+            next_x = x + item.sizeHint().width() + space_x
+            if next_x - space_x > rect.right() and line_height > 0:
+                x = rect.x()
+                y = y + line_height + space_y
+                next_x = x + item.sizeHint().width() + space_x
+                line_height = 0
+
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
+
+            x = next_x
+            line_height = max(line_height, item.sizeHint().height())
+
+        return y + line_height - rect.y()
 
 
 class PropertyPanel(QWidget):
@@ -26,29 +115,85 @@ class PropertyPanel(QWidget):
     def setup_ui(self):
         """设置界面"""
         layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.setContentsMargins(16, 16, 16, 16)
         
-        # 标题
+        # 标题区域
+        title_widget = QWidget()
+        title_layout = QHBoxLayout(title_widget)
+        title_layout.setContentsMargins(0, 0, 0, 0)
+        
         title = QLabel("属性面板")
-        title.setStyleSheet("font-weight: bold; font-size: 14px; padding: 5px;")
-        layout.addWidget(title)
+        title.setStyleSheet("""
+            QLabel {
+                font-weight: 600;
+                font-size: 16px;
+                color: #1e293b;
+                padding: 8px 0;
+            }
+        """)
+        title_layout.addWidget(title)
+        title_layout.addStretch()
+        
+        layout.addWidget(title_widget)
         
         # 属性显示区域
         self.property_text = QTextEdit()
         self.property_text.setReadOnly(True)
-        self.property_text.setMaximumHeight(200)
+        self.property_text.setMaximumHeight(220)
+        self.property_text.setStyleSheet("""
+            QTextEdit {
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+                padding: 12px;
+                font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+                font-size: 9pt;
+                line-height: 1.4;
+            }
+            QTextEdit:focus {
+                border-color: #3b82f6;
+                outline: none;
+            }
+        """)
         layout.addWidget(self.property_text)
         
+        # 分隔线
+        separator = QWidget()
+        separator.setFixedHeight(1)
+        separator.setStyleSheet("background-color: #e2e8f0;")
+        layout.addWidget(separator)
+        
         # 说明文本
-        help_text = QLabel("""
-使用说明：
-• 选择工具：点击图形进行选择和拖动
+        help_title = QLabel("使用说明")
+        help_title.setStyleSheet("""
+            QLabel {
+                font-weight: 600;
+                font-size: 14px;
+                color: #374151;
+                margin: 8px 0 4px 0;
+            }
+        """)
+        layout.addWidget(help_title)
+        
+        help_text = QLabel("""• 选择工具：点击图形进行选择和拖动
 • 绘图工具：选择工具后在画布上绘制
 • 多边形：左键添加点，右键完成绘制
 • 删除：选中图形后按Delete键或点击删除按钮
-• 快捷键：Esc取消当前操作
-        """)
+• 网格：勾选网格复选框显示辅助网格
+• 快捷键：Esc取消当前操作""")
         help_text.setWordWrap(True)
-        help_text.setStyleSheet("padding: 10px; background-color: #f0f0f0; border-radius: 5px;")
+        help_text.setStyleSheet("""
+            QLabel {
+                padding: 12px;
+                background-color: #f1f5f9;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+                color: #475569;
+                font-size: 9pt;
+                line-height: 1.5;
+            }
+        """)
         layout.addWidget(help_text)
         
         layout.addStretch()
@@ -57,27 +202,114 @@ class PropertyPanel(QWidget):
         """更新属性显示"""
         if shape:
             props = shape.get_properties()
-            text = f"""选中图形属性：
-类型：{shape.__class__.__name__}
-线条颜色：{props['line_color']}
-填充颜色：{props['fill_color']}
-线条宽度：{props['line_width']}
-线条样式：{props['line_style']}
-填充启用：{props['fill_enabled']}
+            
+            # 获取图形类型的中文名称
+            shape_names = {
+                'Line': '直线',
+                'Rectangle': '矩形',
+                'Circle': '圆形',
+                'Ellipse': '椭圆',
+                'Curve': '曲线',
+                'Polygon': '多边形'
+            }
+            shape_type = shape_names.get(shape.__class__.__name__, shape.__class__.__name__)
+            
+            # 格式化颜色显示
+            line_color = props['line_color']
+            fill_color = props['fill_color']
+            
+            # 构建HTML格式的属性文本 - 采用网格布局
+            html_text = f"""
+<div style="font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; padding: 8px;">
+    <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; text-align: center;">
+        <h3 style="margin: 0; font-size: 13px; font-weight: 600;">📐 {shape_type} 属性</h3>
+    </div>
+    
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px;">
+        <div style="background: #f8fafc; padding: 6px 8px; border-radius: 4px; border-left: 3px solid #3b82f6;">
+            <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 2px;">线条颜色</div>
+            <div style="display: flex; align-items: center; font-size: 11px; color: #334155;">
+                <span style="display: inline-block; width: 14px; height: 14px; background-color: {line_color}; border: 1px solid #ccc; border-radius: 2px; margin-right: 4px;"></span>
+                {line_color}
+            </div>
+        </div>
+        
+        <div style="background: #f8fafc; padding: 6px 8px; border-radius: 4px; border-left: 3px solid #10b981;">
+            <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 2px;">填充颜色</div>
+            <div style="display: flex; align-items: center; font-size: 11px; color: #334155;">
+                <span style="display: inline-block; width: 14px; height: 14px; background-color: {fill_color}; border: 1px solid #ccc; border-radius: 2px; margin-right: 4px;"></span>
+                {fill_color}
+            </div>
+        </div>
+        
+        <div style="background: #f8fafc; padding: 6px 8px; border-radius: 4px; border-left: 3px solid #f59e0b;">
+            <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 2px;">线条宽度</div>
+            <div style="font-size: 11px; color: #334155; font-weight: 600;">{props['line_width']} px</div>
+        </div>
+        
+        <div style="background: #f8fafc; padding: 6px 8px; border-radius: 4px; border-left: 3px solid #8b5cf6;">
+            <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 2px;">线条样式</div>
+            <div style="font-size: 11px; color: #334155; font-weight: 600;">{props['line_style']}</div>
+        </div>
+        
+        <div style="background: #f8fafc; padding: 6px 8px; border-radius: 4px; border-left: 3px solid #ef4444;">
+            <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 2px;">填充启用</div>
+            <div style="font-size: 11px; color: #334155; font-weight: 600;">{'✓ 是' if props['fill_enabled'] else '✗ 否'}</div>
+        </div>
+    </div>
 """
+            
             # 添加特定属性
             if hasattr(shape, 'start_point') and hasattr(shape, 'end_point'):
-                text += f"起点：({shape.start_point.x():.1f}, {shape.start_point.y():.1f})\n"
-                text += f"终点：({shape.end_point.x():.1f}, {shape.end_point.y():.1f})\n"
+                html_text += f"""
+    <div style="background: #fff7ed; padding: 8px; border-radius: 4px; border-left: 3px solid #f97316;">
+        <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 4px;">📍 位置信息</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+            <div style="font-size: 11px; color: #334155;">
+                <span style="color: #64748b;">起点:</span> ({shape.start_point.x():.1f}, {shape.start_point.y():.1f})
+            </div>
+            <div style="font-size: 11px; color: #334155;">
+                <span style="color: #64748b;">终点:</span> ({shape.end_point.x():.1f}, {shape.end_point.y():.1f})
+            </div>
+        </div>
+    </div>
+"""
             elif hasattr(shape, 'center') and hasattr(shape, 'radius'):
-                text += f"中心：({shape.center.x():.1f}, {shape.center.y():.1f})\n"
-                text += f"半径：{shape.radius:.1f}\n"
+                html_text += f"""
+    <div style="background: #fff7ed; padding: 8px; border-radius: 4px; border-left: 3px solid #f97316;">
+        <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 4px;">📍 几何信息</div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+            <div style="font-size: 11px; color: #334155;">
+                <span style="color: #64748b;">中心:</span> ({shape.center.x():.1f}, {shape.center.y():.1f})
+            </div>
+            <div style="font-size: 11px; color: #334155;">
+                <span style="color: #64748b;">半径:</span> {shape.radius:.1f} px
+            </div>
+        </div>
+    </div>
+"""
             elif hasattr(shape, 'points'):
-                text += f"顶点数：{len(shape.points)}\n"
-                
-            self.property_text.setText(text)
+                html_text += f"""
+    <div style="background: #fff7ed; padding: 8px; border-radius: 4px; border-left: 3px solid #f97316;">
+        <div style="font-size: 10px; color: #64748b; font-weight: 500; margin-bottom: 4px;">📍 几何信息</div>
+        <div style="font-size: 11px; color: #334155;">
+            <span style="color: #64748b;">顶点数:</span> {len(shape.points)}
+        </div>
+    </div>
+"""
+            
+            html_text += """
+</div>
+"""
+            
+            self.property_text.setHtml(html_text)
         else:
-            self.property_text.setText("未选中任何图形")
+            self.property_text.setHtml("""
+<div style="font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif; text-align: center; color: #64748b; padding: 20px;">
+    <p style="margin: 0; font-size: 14px;">🔍 未选中任何图形</p>
+    <p style="margin: 8px 0 0 0; font-size: 12px;">点击画布上的图形查看其属性</p>
+</div>
+""")
 
 
 class MainWindow(QMainWindow):
@@ -89,6 +321,9 @@ class MainWindow(QMainWindow):
         self.setup_ui()
         self.setup_connections()
         self.setup_undo_redo()
+        
+        # 保存初始状态到撤销栈
+        QTimer.singleShot(100, self.save_initial_state)
         
     def setup_dock_widgets(self):
         """设置停靠窗口"""
@@ -125,35 +360,48 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central_widget)
         
         # 创建主布局
-        main_layout = QHBoxLayout(central_widget)
+        main_layout = QVBoxLayout(central_widget)
+        main_layout.setSpacing(0)
+        main_layout.setContentsMargins(0, 0, 0, 0)
         
-        # 创建分割器
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        main_layout.addWidget(splitter)
+        # 创建垂直分割器（菜单栏和画布区域）
+        main_splitter = QSplitter(Qt.Orientation.Vertical)
+        main_layout.addWidget(main_splitter)
+        
+        # 创建菜单按钮区域
+        menu_widget = self.create_menu_widget()
+        main_splitter.addWidget(menu_widget)
+        
+        # 创建水平分割器（画布和右侧面板）
+        content_splitter = QSplitter(Qt.Orientation.Horizontal)
+        main_splitter.addWidget(content_splitter)
         
         # 创建画布（稍后设置图层管理器）
         self.canvas = Canvas()
-        splitter.addWidget(self.canvas)
+        content_splitter.addWidget(self.canvas)
         
         # 创建右侧面板容器
         right_panel = QWidget()
         right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
         
         # 创建简单属性面板（保持兼容性）
         self.property_panel = PropertyPanel()
         right_layout.addWidget(self.property_panel)
         
-        splitter.addWidget(right_panel)
+        content_splitter.addWidget(right_panel)
         
-        # 设置分割器比例
-        splitter.setStretchFactor(0, 3)  # 画布占3/4
-        splitter.setStretchFactor(1, 1)  # 右侧面板占1/4
+        # 设置水平分割器比例
+        content_splitter.setStretchFactor(0, 3)  # 画布占3/4
+        content_splitter.setStretchFactor(1, 1)  # 右侧面板占1/4
+        
+        # 设置垂直分割器比例和大小
+        main_splitter.setStretchFactor(0, 0)  # 菜单栏固定
+        main_splitter.setStretchFactor(1, 1)  # 画布区域自适应
+        main_splitter.setSizes([160, 700])  # 初始高度：菜单栏160px，画布区域700px
         
         # 创建停靠窗口
         self.setup_dock_widgets()
-        
-        # 创建工具栏
-        self.setup_toolbars()
         
         # 创建菜单栏
         self.setup_menus()
@@ -161,19 +409,773 @@ class MainWindow(QMainWindow):
         # 创建状态栏
         self.setup_statusbar()
         
-    def setup_toolbars(self):
-        """设置工具栏"""
-        # 文件工具栏
-        self.file_toolbar = FileToolBar()
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.file_toolbar)
+        # 应用现代化样式
+        self.setStyleSheet(get_style())
         
-        # 编辑工具栏
-        self.edit_toolbar = EditToolBar()
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.edit_toolbar)
+    def create_menu_widget(self):
+        """创建菜单区域部件"""
+        menu_widget = QWidget()
+        menu_widget.setStyleSheet("""
+            QWidget {
+                background-color: #f8fafc;
+                border-bottom: 2px solid #e2e8f0;
+            }
+        """)
         
-        # 绘图工具栏
-        self.drawing_toolbar = DrawingToolBar()
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.drawing_toolbar)
+        main_menu_layout = QVBoxLayout(menu_widget)
+        main_menu_layout.setSpacing(8)
+        main_menu_layout.setContentsMargins(8, 8, 8, 8)
+        
+        # 创建水平布局容器
+        h_layout = QHBoxLayout()
+        h_layout.setSpacing(8)
+        
+        # 文件操作组
+        file_group = self.create_button_group("文件", [
+            ("新建", "new", self.new_file),
+            ("打开", "open", self.open_file),
+            ("保存", "save", self.save_file),
+            ("另存为", "save", self.save_as_file),
+            ("画布设置", "grid", self.canvas_settings),
+            ("清空", "clear", self.clear_canvas)
+        ])
+        h_layout.addWidget(file_group)
+        
+        # 编辑操作组
+        edit_group = self.create_button_group("编辑", [
+            ("撤销", "undo", self.undo),
+            ("删除", "delete", self.delete_selected),
+            ("恢复默认", "reset", self.reset_to_default)
+        ])
+        h_layout.addWidget(edit_group)
+        
+        # 特色功能组
+        feature_group = self.create_button_group("特色功能", [
+            ("复制", "copy", self.duplicate_shape),
+            ("对齐", "align", self.show_align_menu),
+            ("吸附网格", "snap", self.toggle_snap_to_grid),
+            ("锁定", "lock", self.toggle_shape_lock),
+            ("导出选区", "export", self.export_selection)
+        ])
+        h_layout.addWidget(feature_group)
+        
+        # 绘图工具组
+        drawing_group = self.create_drawing_tools_group()
+        h_layout.addWidget(drawing_group)
+        
+        # 属性设置组
+        property_group = self.create_property_controls_group()
+        h_layout.addWidget(property_group)
+        
+        h_layout.addStretch()
+        
+        main_menu_layout.addLayout(h_layout)
+        
+        return menu_widget
+        
+    def setup_menu_buttons(self, main_layout):
+        """设置菜单按钮区域"""
+        # 创建滚动区域容器
+        scroll_area = QScrollArea()
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setMinimumHeight(120)  # 增加最小高度以容纳更大的按钮
+        scroll_area.setMaximumHeight(140)  # 增加最大高度
+        
+        # 创建菜单按钮容器
+        menu_container = QWidget()
+        menu_container.setStyleSheet("""
+            QWidget {
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 8px;
+            }
+        """)
+        
+        # 使用流式布局
+        menu_layout = self.create_flow_layout()
+        menu_container.setLayout(menu_layout)
+        
+        # 文件操作组
+        file_group = self.create_button_group("文件操作", [
+            ("新建", "new", self.new_file),
+            ("打开", "open", self.open_file),
+            ("保存", "save", self.save_file),
+            ("另存为", "save", self.save_as_file),
+            ("画布设置", "grid", self.canvas_settings),
+            ("清空", "clear", self.clear_canvas)
+        ])
+        menu_layout.addWidget(file_group)
+        
+        # 编辑操作组
+        edit_group = self.create_button_group("编辑操作", [
+            ("撤销", "undo", self.undo),
+            ("删除", "delete", self.delete_selected)
+        ])
+        menu_layout.addWidget(edit_group)
+        
+        # 绘图工具组
+        drawing_group = self.create_drawing_tools_group()
+        menu_layout.addWidget(drawing_group)
+        
+        # 属性设置组
+        property_group = self.create_property_controls_group()
+        menu_layout.addWidget(property_group)
+        
+        scroll_area.setWidget(menu_container)
+        main_layout.addWidget(scroll_area)
+        
+    def create_flow_layout(self):
+        """创建流式布局"""
+        layout = FlowLayout()
+        layout.setSpacing(10)  # 增加间距，使布局更舒适
+        layout.setContentsMargins(12, 8, 12, 8)  # 增加边距
+        return layout
+        
+    def create_button_group(self, title, buttons):
+        """创建按钮组（使用网格布局）"""
+        group = QWidget()
+        group_layout = QVBoxLayout(group)
+        group_layout.setSpacing(6)
+        group_layout.setContentsMargins(8, 6, 8, 6)
+        
+        # 标题
+        title_label = QLabel(title)
+        title_label.setStyleSheet("""
+            QLabel {
+                font-weight: 600;
+                font-size: 11px;
+                color: #374151;
+                margin-bottom: 3px;
+            }
+        """)
+        group_layout.addWidget(title_label)
+        
+        # 使用网格布局排列按钮（每行3个）
+        button_grid = QGridLayout()
+        button_grid.setSpacing(4)
+        button_grid.setContentsMargins(0, 0, 0, 0)
+        
+        cols = 3
+        for i, (name, icon_name, slot) in enumerate(buttons):
+            row = i // cols
+            col = i % cols
+            
+            btn = QPushButton(name)
+            btn.setIcon(get_toolbar_icon(icon_name))
+            btn.setIconSize(QSize(16, 16))
+            btn.setFixedSize(60, 34)
+            btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1px solid #d1d5db;
+                    border-radius: 4px;
+                    padding: 3px 4px;
+                    font-size: 10px;
+                    font-weight: 500;
+                }
+                QPushButton:hover {
+                    background-color: #f3f4f6;
+                    border-color: #9ca3af;
+                }
+                QPushButton:pressed {
+                    background-color: #e5e7eb;
+                }
+            """)
+            btn.clicked.connect(slot)
+            button_grid.addWidget(btn, row, col)
+            
+        group_layout.addLayout(button_grid)
+        
+        group.setStyleSheet("""
+            QWidget {
+                background-color: #ffffff;
+                border: 1px solid #e5e7eb;
+                border-radius: 6px;
+                margin: 2px;
+                padding: 2px;
+            }
+        """)
+        
+        return group
+        
+    def create_drawing_tools_group(self):
+        """创建绘图工具组"""
+        group = QWidget()
+        group_layout = QVBoxLayout(group)
+        group_layout.setSpacing(6)
+        group_layout.setContentsMargins(8, 6, 8, 6)
+        
+        # 标题
+        title_label = QLabel("绘图工具")
+        title_label.setStyleSheet("""
+            QLabel {
+                font-weight: 600;
+                font-size: 11px;
+                color: #374151;
+                margin-bottom: 3px;
+            }
+        """)
+        group_layout.addWidget(title_label)
+        
+        # 使用网格布局排列按钮
+        tools_grid = QGridLayout()
+        tools_grid.setSpacing(4)
+        tools_grid.setContentsMargins(0, 0, 0, 0)
+        
+        # 创建工具按钮组（互斥）
+        self.tool_button_group = QButtonGroup(self)
+        self.tool_button_group.setExclusive(True)
+        
+        tools = [
+            ("选择", "select", "select"),
+            ("直线", "line", "draw_line"),
+            ("矩形", "rectangle", "draw_rectangle"),
+            ("圆角矩形", "rounded_rectangle", "draw_rounded_rectangle"),
+            ("圆形", "circle", "draw_circle"),
+            ("椭圆", "ellipse", "draw_ellipse"),
+            ("三角形", "triangle", "draw_triangle"),
+            ("五边形", "pentagon", "draw_pentagon"),
+            ("六边形", "hexagon", "draw_hexagon"),
+            ("五角星", "star", "draw_star"),
+            ("画笔", "curve", "draw_curve"),
+            ("贝塞尔", "bezier", "draw_bezier"),
+            ("多边形", "polygon", "draw_polygon"),
+            ("文本", "text", "draw_text")
+        ]
+        
+        # 每行7个按钮
+        cols = 7
+        for i, (name, icon_name, mode) in enumerate(tools):
+            row = i // cols
+            col = i % cols
+            
+            btn = QPushButton(name)
+            btn.setIcon(get_toolbar_icon(icon_name))
+            btn.setIconSize(QSize(16, 16))
+            btn.setCheckable(True)
+            btn.setFixedSize(60, 34)
+            btn.mode = mode
+            btn.setStyleSheet("""
+                QPushButton {
+                    background-color: #ffffff;
+                    border: 1px solid #d1d5db;
+                    border-radius: 4px;
+                    padding: 3px 4px;
+                    font-size: 10px;
+                    font-weight: 500;
+                }
+                QPushButton:hover {
+                    background-color: #f3f4f6;
+                    border-color: #9ca3af;
+                }
+                QPushButton:checked {
+                    background-color: #3b82f6;
+                    color: white;
+                    border-color: #2563eb;
+                }
+            """)
+            
+            if i == 0:  # 默认选中选择工具
+                btn.setChecked(True)
+                
+            self.tool_button_group.addButton(btn, i)
+            tools_grid.addWidget(btn, row, col)
+            
+        group_layout.addLayout(tools_grid)
+        
+        # 连接信号
+        self.tool_button_group.buttonClicked.connect(self.on_drawing_tool_changed)
+        
+        group.setStyleSheet("""
+            QWidget {
+                background-color: #ffffff;
+                border: 1px solid #e5e7eb;
+                border-radius: 6px;
+                margin: 2px;
+                padding: 2px;
+            }
+        """)
+        
+        return group
+        
+    def create_property_controls_group(self):
+        """创建属性控制组"""
+        group = QWidget()
+        group_layout = QVBoxLayout(group)
+        group_layout.setSpacing(4)  # 增加间距
+        group_layout.setContentsMargins(8, 6, 8, 6)  # 增加边距
+        
+        # 标题
+        title_label = QLabel("属性设置")
+        title_label.setStyleSheet("""
+            QLabel {
+                font-weight: 600;
+                font-size: 12px;
+                color: #374151;
+                margin-bottom: 3px;
+            }
+        """)
+        group_layout.addWidget(title_label)
+        
+        # 使用多行布局以提供更多空间
+        # 第一行：线条属性
+        row1_layout = QHBoxLayout()
+        row1_layout.setSpacing(6)
+        
+        # 添加标签
+        line_color_label = QLabel("线:")
+        line_color_label.setFixedWidth(28)
+        line_color_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        row1_layout.addWidget(line_color_label)
+        
+        # 线条颜色
+        self.line_color_btn = ColorButton(QColor("#000000"))
+        self.line_color_btn.setFixedSize(40, 32)
+        self.line_color_btn.setToolTip("线条颜色")
+        row1_layout.addWidget(self.line_color_btn)
+        
+        # 线宽标签
+        line_width_label = QLabel("粗:")
+        line_width_label.setFixedWidth(28)
+        line_width_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        row1_layout.addWidget(line_width_label)
+        
+        # 线宽
+        self.line_width_spin = QSpinBox()
+        self.line_width_spin.setRange(1, 20)
+        self.line_width_spin.setValue(2)
+        self.line_width_spin.setFixedSize(55, 32)
+        self.line_width_spin.setStyleSheet("font-size: 12px;")
+        self.line_width_spin.setToolTip("线条宽度")
+        row1_layout.addWidget(self.line_width_spin)
+        
+        # 线条样式
+        self.line_style_combo = QComboBox()
+        self.line_style_combo.addItems(["实线", "虚线", "点线", "点划线"])
+        self.line_style_combo.setFixedSize(70, 32)
+        self.line_style_combo.setStyleSheet("font-size: 12px;")
+        self.line_style_combo.setToolTip("线条样式")
+        row1_layout.addWidget(self.line_style_combo)
+        
+        # 添加弹性空间
+        row1_layout.addStretch()
+        
+        group_layout.addLayout(row1_layout)
+        
+        # 第二行：填充和平滑度
+        row2_layout = QHBoxLayout()
+        row2_layout.setSpacing(6)
+        
+        # 填充启用
+        self.fill_checkbox = QCheckBox("填充")
+        self.fill_checkbox.setFixedHeight(32)
+        self.fill_checkbox.setStyleSheet("font-size: 12px;")
+        row2_layout.addWidget(self.fill_checkbox)
+        
+        # 填充颜色（紧跟填充复选框）
+        self.fill_color_btn = ColorButton(QColor("#ffffff"))
+        self.fill_color_btn.setFixedSize(40, 32)
+        self.fill_color_btn.setEnabled(False)
+        self.fill_color_btn.setToolTip("填充颜色")
+        row2_layout.addWidget(self.fill_color_btn)
+        
+        # 平滑度标签
+        smoothness_label = QLabel("平滑度:")
+        smoothness_label.setFixedWidth(50)
+        smoothness_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        row2_layout.addWidget(smoothness_label)
+        
+        # 平滑度
+        self.smoothness_spin = QDoubleSpinBox()
+        self.smoothness_spin.setRange(0.1, 1.0)
+        self.smoothness_spin.setSingleStep(0.1)
+        self.smoothness_spin.setValue(0.5)
+        self.smoothness_spin.setDecimals(1)
+        self.smoothness_spin.setFixedSize(60, 32)
+        self.smoothness_spin.setStyleSheet("font-size: 12px;")
+        self.smoothness_spin.setToolTip("平滑度(用于曲线)")
+        row2_layout.addWidget(self.smoothness_spin)
+        
+        # 网格
+        self.grid_checkbox = QCheckBox("网格")
+        self.grid_checkbox.setFixedHeight(32)
+        self.grid_checkbox.setStyleSheet("font-size: 12px;")
+        row2_layout.addWidget(self.grid_checkbox)
+        
+        # 添加弹性空间
+        row2_layout.addStretch()
+        
+        group_layout.addLayout(row2_layout)
+        
+        # 第三行：画笔和文本属性
+        row3_layout = QHBoxLayout()
+        row3_layout.setSpacing(6)
+        
+        # 画笔类型标签
+        brush_label = QLabel("笔:")
+        brush_label.setFixedWidth(28)
+        brush_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        row3_layout.addWidget(brush_label)
+        
+        # 画笔类型选择
+        self.brush_type_combo = QComboBox()
+        self.brush_type_combo.addItems(["铅笔", "钢笔", "毛笔"])
+        self.brush_type_combo.setFixedSize(70, 32)
+        self.brush_type_combo.setStyleSheet("font-size: 12px;")
+        self.brush_type_combo.setToolTip("画笔类型（用于画笔工具）")
+        row3_layout.addWidget(self.brush_type_combo)
+        
+        # 字体选择
+        self.font_combo = QComboBox()
+        self.font_combo.addItems(["微软雅黑", "宋体", "黑体", "楷体", "Arial"])
+        self.font_combo.setFixedSize(90, 32)
+        self.font_combo.setStyleSheet("font-size: 12px;")
+        self.font_combo.setToolTip("字体")
+        row3_layout.addWidget(self.font_combo)
+        
+        # 字体大小标签
+        font_size_label = QLabel("号:")
+        font_size_label.setFixedWidth(28)
+        font_size_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        row3_layout.addWidget(font_size_label)
+        
+        # 字体大小
+        self.font_size_spin = QSpinBox()
+        self.font_size_spin.setRange(8, 72)
+        self.font_size_spin.setValue(16)
+        self.font_size_spin.setFixedSize(50, 32)
+        self.font_size_spin.setStyleSheet("font-size: 12px;")
+        self.font_size_spin.setToolTip("字体大小")
+        row3_layout.addWidget(self.font_size_spin)
+        
+        # 文本颜色
+        self.text_color_btn = ColorButton(QColor("#000000"))
+        self.text_color_btn.setFixedSize(40, 32)
+        self.text_color_btn.setToolTip("文本颜色")
+        row3_layout.addWidget(self.text_color_btn)
+        
+        # 添加弹性空间
+        row3_layout.addStretch()
+        
+        group_layout.addLayout(row3_layout)
+        
+        # 连接信号
+        self.line_color_btn.color_changed.connect(self.on_line_color_changed)
+        self.line_width_spin.valueChanged.connect(self.on_line_width_changed)
+        self.line_style_combo.currentTextChanged.connect(self.on_line_style_changed)
+        self.fill_checkbox.toggled.connect(self.on_fill_enabled_changed)
+        self.fill_checkbox.toggled.connect(self.fill_color_btn.setEnabled)
+        self.fill_color_btn.color_changed.connect(self.on_fill_color_changed)
+        self.smoothness_spin.valueChanged.connect(self.on_smoothness_changed)
+        self.grid_checkbox.toggled.connect(self.on_grid_toggled)
+        self.brush_type_combo.currentTextChanged.connect(self.on_brush_type_changed)
+        self.font_combo.currentTextChanged.connect(self.on_font_family_changed)
+        self.font_size_spin.valueChanged.connect(self.on_font_size_changed)
+        self.text_color_btn.color_changed.connect(self.on_text_color_changed)
+        
+        group.setStyleSheet("""
+            QWidget {
+                background-color: #ffffff;
+                border: 1px solid #e5e7eb;
+                border-radius: 6px;
+                margin: 2px;
+                padding: 2px;
+            }
+        """)
+        
+        return group
+        
+    def on_drawing_tool_changed(self, button):
+        """绘图工具改变事件"""
+        mode = button.mode
+        self.canvas.set_drawing_mode(mode)
+        
+    def on_line_color_changed(self, color):
+        """线条颜色改变"""
+        self.canvas.set_line_color(color)
+        
+    def on_line_width_changed(self, width):
+        """线条宽度改变"""
+        self.canvas.set_line_width(width)
+        
+    def on_line_style_changed(self, text):
+        """线条样式改变"""
+        style_map = {
+            "实线": "solid",
+            "虚线": "dash", 
+            "点线": "dot",
+            "点划线": "dashdot"
+        }
+        style = style_map.get(text, "solid")
+        self.canvas.set_line_style(style)
+        
+    def on_fill_enabled_changed(self, enabled):
+        """填充启用改变"""
+        self.canvas.set_fill_enabled(enabled)
+        
+    def on_fill_color_changed(self, color):
+        """填充颜色改变"""
+        self.canvas.set_fill_color(color)
+        
+    def on_smoothness_changed(self, value):
+        """平滑度改变"""
+        self.canvas.set_smoothness(value)
+        
+    def on_grid_toggled(self, enabled):
+        """网格切换"""
+        self.canvas.set_grid_enabled(enabled)
+        
+    def delete_selected(self):
+        """删除选中的图形"""
+        if hasattr(self.canvas, 'delete_selected_shape'):
+            self.canvas.delete_selected_shape()
+    
+    def reset_to_default(self):
+        """恢复默认设置"""
+        reply = QMessageBox.question(
+            self, 
+            "确认恢复", 
+            "确定要恢复所有设置到默认值吗？\n\n这将重置：\n• 线条颜色\n• 填充颜色\n• 线条宽度\n• 线条样式\n• 字体设置\n• 画笔类型\n• 平滑度\n\n（画布上的图形不会被清除）",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        
+        if reply == QMessageBox.StandardButton.Yes:
+            # 恢复Canvas默认设置
+            self.canvas.current_line_color = QColor("#000000")
+            self.canvas.current_fill_color = QColor("#ffffff")
+            self.canvas.current_line_width = 2
+            self.canvas.current_line_style = "solid"
+            self.canvas.current_fill_enabled = False
+            self.canvas.current_smoothness = 0.5
+            
+            # 恢复文本默认设置
+            self.canvas.current_font_family = "Microsoft YaHei"
+            self.canvas.current_font_size = 16
+            self.canvas.current_text_color = QColor("#000000")
+            
+            # 恢复画笔默认设置
+            self.canvas.current_brush_type = "pencil"
+            
+            # 更新UI控件
+            self.line_color_btn.set_color(QColor("#000000"))
+            self.fill_color_btn.set_color(QColor("#ffffff"))
+            self.line_width_spin.setValue(2)
+            self.line_style_combo.setCurrentText("实线")
+            self.fill_checkbox.setChecked(False)
+            self.smoothness_spin.setValue(0.5)
+            
+            # 更新字体UI
+            if hasattr(self, 'font_combo'):
+                self.font_combo.setCurrentText("Microsoft YaHei")
+            if hasattr(self, 'font_size_spin'):
+                self.font_size_spin.setValue(16)
+            if hasattr(self, 'text_color_btn'):
+                self.text_color_btn.set_color(QColor("#000000"))
+            
+            # 更新画笔类型UI
+            if hasattr(self, 'brush_type_combo'):
+                self.brush_type_combo.setCurrentIndex(0)  # pencil
+            
+            self.statusbar.showMessage("已恢复默认设置", 3000)
+    
+    # ==================== 特色功能实现 ====================
+    
+    def duplicate_shape(self):
+        """快速复制选中的图形 - Ctrl+D"""
+        if not self.canvas.selected_shape:
+            self.statusbar.showMessage("❌ 请先选择一个图形", 2000)
+            return
+        
+        # 保存当前状态（用于撤销）
+        self.save_state()
+        
+        # 获取选中图形的数据
+        shape_data = self.canvas.selected_shape.to_dict()
+        
+        # 导入create_shape_from_dict
+        from core.shapes import create_shape_from_dict
+        
+        # 创建新图形
+        new_shape = create_shape_from_dict(shape_data)
+        
+        # 偏移位置（向右下移动20像素）
+        if hasattr(new_shape, 'move'):
+            new_shape.move(20, 20)
+        
+        # 添加到画布
+        self.canvas.shapes_list.append(new_shape)
+        
+        # 选中新图形
+        self.canvas.selected_shape.selected = False
+        self.canvas.selected_shape = new_shape
+        new_shape.selected = True
+        
+        self.canvas.update()
+        self.statusbar.showMessage("✓ 图形已复制（偏移20px）", 2000)
+    
+    def show_align_menu(self):
+        """显示对齐菜单"""
+        if not self.canvas.selected_shape:
+            self.statusbar.showMessage("❌ 请先选择一个图形", 2000)
+            return
+        
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background-color: white;
+                border: 1px solid #ccc;
+                padding: 5px;
+            }
+            QMenu::item {
+                padding: 8px 30px;
+                border-radius: 4px;
+            }
+            QMenu::item:selected {
+                background-color: #e3f2fd;
+            }
+        """)
+        
+        menu.addAction("⬅️ 左对齐", lambda: self.align_shape('left'))
+        menu.addAction("➡️ 右对齐", lambda: self.align_shape('right'))
+        menu.addAction("⬆️ 顶部对齐", lambda: self.align_shape('top'))
+        menu.addAction("⬇️ 底部对齐", lambda: self.align_shape('bottom'))
+        menu.addAction("🎯 水平居中", lambda: self.align_shape('center_h'))
+        menu.addAction("🎯 垂直居中", lambda: self.align_shape('center_v'))
+        
+        # 在鼠标位置显示菜单
+        menu.exec(self.mapToGlobal(self.rect().center()))
+    
+    def align_shape(self, align_type):
+        """对齐图形到画布"""
+        if not self.canvas.selected_shape:
+            return
+        
+        self.save_state()
+        
+        shape = self.canvas.selected_shape
+        bounds = shape.get_bounds()
+        canvas_width = self.canvas.width()
+        canvas_height = self.canvas.height()
+        
+        if align_type == 'left':
+            dx = -bounds.x()
+            shape.move(dx, 0)
+            msg = "已左对齐"
+        elif align_type == 'right':
+            dx = canvas_width - bounds.right()
+            shape.move(dx, 0)
+            msg = "已右对齐"
+        elif align_type == 'top':
+            dy = -bounds.y()
+            shape.move(0, dy)
+            msg = "已顶部对齐"
+        elif align_type == 'bottom':
+            dy = canvas_height - bounds.bottom()
+            shape.move(0, dy)
+            msg = "已底部对齐"
+        elif align_type == 'center_h':
+            dx = (canvas_width - bounds.width()) / 2 - bounds.x()
+            shape.move(dx, 0)
+            msg = "已水平居中"
+        elif align_type == 'center_v':
+            dy = (canvas_height - bounds.height()) / 2 - bounds.y()
+            shape.move(0, dy)
+            msg = "已垂直居中"
+        
+        self.canvas.update()
+        self.statusbar.showMessage(f"✓ {msg}", 2000)
+    
+    def toggle_snap_to_grid(self):
+        """切换吸附到网格功能"""
+        if not hasattr(self.canvas, 'snap_to_grid'):
+            self.canvas.snap_to_grid = False
+        
+        self.canvas.snap_to_grid = not self.canvas.snap_to_grid
+        
+        if self.canvas.snap_to_grid:
+            # 确保网格已启用
+            if not self.canvas.grid_enabled:
+                self.canvas.set_grid_enabled(True)
+            self.statusbar.showMessage("✓ 吸附到网格：已开启（网格大小20px）", 3000)
+        else:
+            self.statusbar.showMessage("✓ 吸附到网格：已关闭", 3000)
+    
+    def toggle_shape_lock(self):
+        """切换图形锁定状态"""
+        if not self.canvas.selected_shape:
+            self.statusbar.showMessage("❌ 请先选择一个图形", 2000)
+            return
+        
+        shape = self.canvas.selected_shape
+        
+        # 添加锁定属性
+        if not hasattr(shape, 'position_locked'):
+            shape.position_locked = False
+        
+        shape.position_locked = not shape.position_locked
+        
+        if shape.position_locked:
+            self.statusbar.showMessage("🔒 图形已锁定位置（仍可选中和删除）", 3000)
+        else:
+            self.statusbar.showMessage("🔓 图形位置已解锁", 3000)
+        
+        self.canvas.update()
+    
+    def export_selection(self):
+        """导出选中的图形为PNG"""
+        if not self.canvas.selected_shape:
+            self.statusbar.showMessage("❌ 请先选择一个图形", 2000)
+            return
+        
+        # 选择保存路径
+        file_path, _ = QFileDialog.getSaveFileName(
+            self, "导出选中图形", "", "PNG图片 (*.png)"
+        )
+        
+        if not file_path:
+            return
+        
+        if not file_path.lower().endswith('.png'):
+            file_path += '.png'
+        
+        try:
+            # 获取图形边界
+            bounds = self.canvas.selected_shape.get_bounds()
+            
+            # 添加边距
+            margin = 20
+            bounds = bounds.adjusted(-margin, -margin, margin, margin)
+            
+            # 创建图像
+            from PyQt6.QtGui import QImage, QPainter
+            image = QImage(int(bounds.width()), int(bounds.height()), 
+                          QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.white)
+            
+            # 绘制
+            painter = QPainter(image)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            
+            # 平移坐标系
+            painter.translate(-bounds.x(), -bounds.y())
+            
+            # 绘制图形
+            self.canvas.selected_shape.draw(painter)
+            
+            painter.end()
+            
+            # 保存
+            success = image.save(file_path, 'PNG')
+            
+            if success:
+                self.statusbar.showMessage(f"✓ 已导出选中图形: {file_path}", 3000)
+            else:
+                raise Exception("保存失败")
+                
+        except Exception as e:
+            QMessageBox.critical(self, "错误", f"导出失败: {str(e)}")
         
     def setup_menus(self):
         """设置菜单栏"""
@@ -219,17 +1221,18 @@ class MainWindow(QMainWindow):
         undo_action.triggered.connect(self.undo)
         edit_menu.addAction(undo_action)
         
-        redo_action = QAction("重做", self)
-        redo_action.setShortcut(QKeySequence.StandardKey.Redo)
-        redo_action.triggered.connect(self.redo)
-        edit_menu.addAction(redo_action)
-        
         edit_menu.addSeparator()
         
         delete_action = QAction("删除", self)
         delete_action.setShortcut(QKeySequence.StandardKey.Delete)
         delete_action.triggered.connect(self.canvas.delete_selected_shape)
         edit_menu.addAction(delete_action)
+        
+        # 添加特色功能快捷键
+        duplicate_action = QAction("复制图形", self)
+        duplicate_action.setShortcut("Ctrl+D")
+        duplicate_action.triggered.connect(self.duplicate_shape)
+        edit_menu.addAction(duplicate_action)
         
         clear_action = QAction("清空画布", self)
         clear_action.triggered.connect(self.clear_canvas)
@@ -271,26 +1274,6 @@ class MainWindow(QMainWindow):
         
     def setup_connections(self):
         """设置信号连接"""
-        # 工具栏信号
-        self.drawing_toolbar.tool_changed.connect(self.on_tool_changed)
-        self.drawing_toolbar.line_color_changed.connect(self.on_line_color_changed)
-        self.drawing_toolbar.fill_color_changed.connect(self.on_fill_color_changed)
-        self.drawing_toolbar.line_width_changed.connect(self.on_line_width_changed)
-        self.drawing_toolbar.line_style_changed.connect(self.on_line_style_changed)
-        self.drawing_toolbar.fill_enabled_changed.connect(self.on_fill_enabled_changed)
-        
-        # 文件工具栏信号
-        self.file_toolbar.new_file.connect(self.new_file)
-        self.file_toolbar.open_file.connect(self.open_file)
-        self.file_toolbar.save_file.connect(self.save_file)
-        self.file_toolbar.save_as_file.connect(self.save_as_file)
-        self.file_toolbar.clear_btn.clicked.connect(self.clear_canvas)
-        
-        # 编辑工具栏信号
-        self.edit_toolbar.undo.connect(self.undo)
-        self.edit_toolbar.redo.connect(self.redo)
-        self.edit_toolbar.delete_selected.connect(self.canvas.delete_selected_shape)
-        
         # 画布信号
         self.canvas.shape_selected.connect(self.on_shape_selected)
         self.canvas.shape_deselected.connect(self.on_shape_deselected)
@@ -300,62 +1283,82 @@ class MainWindow(QMainWindow):
         self.layer_manager.layer_added.connect(self.on_layer_added)
         self.layer_manager.layer_removed.connect(self.on_layer_removed)
         self.layer_manager.layer_visibility_changed.connect(self.on_layer_visibility_changed)
+        self.layer_manager.layer_lock_changed.connect(self.on_layer_lock_changed)
         self.layer_manager.active_layer_changed.connect(self.on_active_layer_changed)
         
         # 详细属性面板信号
         self.detailed_property_panel.property_changed.connect(self.on_detailed_property_changed)
         
     def setup_undo_redo(self):
-        """设置撤销重做功能"""
+        """设置撤销功能"""
         self.undo_stack = []
-        self.redo_stack = []
         self.max_undo_steps = 50
         
-    def save_state(self):
-        """保存当前状态到撤销栈"""
+    def save_initial_state(self):
+        """保存初始状态（程序启动时调用一次）"""
         state = self.canvas.get_shapes_data()
         self.undo_stack.append(state)
-        
-        # 限制撤销栈大小
-        if len(self.undo_stack) > self.max_undo_steps:
-            self.undo_stack.pop(0)
-            
-        # 清空重做栈
-        self.redo_stack.clear()
-        
-        # 更新按钮状态
-        self.update_undo_redo_buttons()
-        
-    def undo(self):
-        """撤销操作"""
-        if self.undo_stack:
-            # 保存当前状态到重做栈
+        self.statusbar.showMessage("就绪 - 可以开始绘图了", 2000)
+    
+    def save_state(self):
+        """保存当前状态到撤销栈（每次操作后自动调用）"""
+        try:
+            # 获取当前状态
             current_state = self.canvas.get_shapes_data()
-            self.redo_stack.append(current_state)
             
-            # 恢复上一个状态
-            previous_state = self.undo_stack.pop()
-            self.canvas.load_shapes_data(previous_state)
+            # 转换为字符串进行比较（避免列表引用问题）
+            import json
+            current_state_str = json.dumps(current_state, sort_keys=True)
             
-            self.update_undo_redo_buttons()
+            # 检查是否与上一个状态相同（避免重复保存）
+            if self.undo_stack:
+                last_state_str = json.dumps(self.undo_stack[-1], sort_keys=True)
+                if last_state_str == current_state_str:
+                    return
             
-    def redo(self):
-        """重做操作"""
-        if self.redo_stack:
-            # 保存当前状态到撤销栈
-            current_state = self.canvas.get_shapes_data()
+            # 添加到撤销栈
             self.undo_stack.append(current_state)
             
-            # 恢复重做状态
-            redo_state = self.redo_stack.pop()
-            self.canvas.load_shapes_data(redo_state)
+            # 限制撤销栈大小
+            if len(self.undo_stack) > self.max_undo_steps:
+                self.undo_stack.pop(0)
             
-            self.update_undo_redo_buttons()
+            # 调试信息
+            print(f"[撤销] 已保存状态，当前栈大小: {len(self.undo_stack)}, 图形数量: {len(current_state)}")
+        except Exception as e:
+            print(f"[撤销] 保存状态失败: {e}")
+        
+    def undo(self):
+        """撤销操作 - Ctrl+Z
+        
+        撤销上一步操作，恢复到之前的状态
+        """
+        try:
+            print(f"[撤销] 当前栈大小: {len(self.undo_stack)}")
             
-    def update_undo_redo_buttons(self):
-        """更新撤销重做按钮状态"""
-        self.edit_toolbar.set_undo_enabled(len(self.undo_stack) > 0)
-        self.edit_toolbar.set_redo_enabled(len(self.redo_stack) > 0)
+            # 需要至少2个状态才能撤销（当前状态 + 历史状态）
+            if len(self.undo_stack) < 2:
+                self.statusbar.showMessage("❌ 没有可撤销的操作", 2000)
+                print(f"[撤销] 栈大小不足，无法撤销")
+                return
+            
+            # 移除当前状态
+            current = self.undo_stack.pop()
+            print(f"[撤销] 移除当前状态，图形数: {len(current)}")
+            
+            # 获取上一个状态（现在是undo_stack的最后一个）
+            previous_state = self.undo_stack[-1]
+            print(f"[撤销] 恢复到上一状态，图形数: {len(previous_state)}")
+            
+            # 恢复上一个状态
+            self.canvas.load_shapes_data(previous_state)
+            
+            # 显示提示
+            remaining = len(self.undo_stack) - 1
+            self.statusbar.showMessage(f"✓ 已撤销 (剩余可撤销: {remaining}步)", 2000)
+        except Exception as e:
+            print(f"[撤销] 撤销操作失败: {e}")
+            self.statusbar.showMessage(f"❌ 撤销失败: {str(e)}", 2000)
         
     def on_tool_changed(self, mode):
         """工具改变事件"""
@@ -395,6 +1398,46 @@ class MainWindow(QMainWindow):
         """填充启用状态改变事件"""
         self.canvas.set_drawing_properties(fill_enabled=enabled)
         
+    def on_smoothness_changed(self, smoothness):
+        """曲线平滑度改变事件"""
+        self.canvas.set_smoothness(smoothness)
+        
+    def on_grid_toggled(self, enabled):
+        """网格开关切换事件"""
+        self.canvas.set_grid_enabled(enabled)
+        
+    def on_brush_type_changed(self, brush_type_text):
+        """画笔类型改变事件"""
+        # 将中文名称转换为英文标识
+        brush_type_map = {
+            "铅笔": "pencil",
+            "钢笔": "pen",
+            "毛笔": "brush"
+        }
+        brush_type = brush_type_map.get(brush_type_text, "pencil")
+        self.canvas.current_brush_type = brush_type
+        
+    def on_font_family_changed(self, font_family):
+        """字体改变事件"""
+        # 将中文名称转换为英文标识
+        font_map = {
+            "微软雅黑": "Microsoft YaHei",
+            "宋体": "SimSun",
+            "黑体": "SimHei",
+            "楷体": "KaiTi",
+            "Arial": "Arial"
+        }
+        font_name = font_map.get(font_family, font_family)
+        self.canvas.current_font_family = font_name
+        
+    def on_font_size_changed(self, font_size):
+        """字体大小改变事件"""
+        self.canvas.current_font_size = font_size
+        
+    def on_text_color_changed(self, color):
+        """文本颜色改变事件"""
+        self.canvas.current_text_color = color
+        
     def on_shape_selected(self, shape):
         """图形选中事件（不影响工具栏属性）"""
         self.property_panel.update_properties(shape)
@@ -430,6 +1473,11 @@ class MainWindow(QMainWindow):
     def on_active_layer_changed(self, layer_id):
         """活动图层改变时的处理"""
         self.statusbar.showMessage(f"切换到图层: {layer_id}", 2000)
+        
+    def on_layer_lock_changed(self, layer_id, locked):
+        """图层锁定状态改变时的处理"""
+        status = "锁定" if locked else "解锁"
+        self.statusbar.showMessage(f"图层 {layer_id} {status}", 2000)
         
     def on_detailed_property_changed(self, property_name, value):
         """详细属性改变时的处理（只影响选中图形，不影响工具栏）"""
@@ -499,9 +1547,9 @@ class MainWindow(QMainWindow):
             self.canvas.clear_canvas()
             self.current_file = None
             self.setWindowTitle("绘图系统 - 新文件")
+            # 清空撤销栈并保存初始状态
             self.undo_stack.clear()
-            self.redo_stack.clear()
-            self.update_undo_redo_buttons()
+            self.save_state()
             
     def open_file(self):
         """打开文件"""
@@ -518,10 +1566,9 @@ class MainWindow(QMainWindow):
                     self.current_file = file_path
                     self.setWindowTitle(f"绘图系统 - {file_path}")
                     
-                    # 清空撤销重做栈
+                    # 清空撤销栈并保存初始状态
                     self.undo_stack.clear()
-                    self.redo_stack.clear()
-                    self.update_undo_redo_buttons()
+                    self.save_state()
                     
                     self.statusbar.showMessage(f"已打开文件: {file_path}", 3000)
                     
@@ -537,11 +1584,17 @@ class MainWindow(QMainWindow):
             
     def save_as_file(self):
         """另存为文件"""
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "保存文件", "", "绘图文件 (*.json);;所有文件 (*)")
+        file_path, selected_filter = QFileDialog.getSaveFileName(
+            self, "保存文件", "", 
+            "JSON绘图文件 (*.json);;PNG图片 (*.png);;所有文件 (*)"
+        )
         
         if file_path:
-            self.save_to_file(file_path)
+            # 根据选择的过滤器判断文件类型
+            if selected_filter == "PNG图片 (*.png)" or file_path.lower().endswith('.png'):
+                self.save_to_png(file_path)
+            else:
+                self.save_to_file(file_path)
             
     def save_to_file(self, file_path):
         """保存到指定文件"""
@@ -556,10 +1609,62 @@ class MainWindow(QMainWindow):
                 
             self.current_file = file_path
             self.setWindowTitle(f"绘图系统 - {file_path}")
-            self.statusbar.showMessage(f"已保存文件: {file_path}", 3000)
+            self.statusbar.showMessage(f"已保存JSON文件: {file_path}", 3000)
             
         except Exception as e:
-            QMessageBox.critical(self, "错误", f"保存文件失败: {str(e)}")
+            QMessageBox.critical(self, "错误", f"保存JSON文件失败: {str(e)}")
+    
+    def save_to_png(self, file_path):
+        """保存为PNG图片"""
+        try:
+            # 确保文件扩展名为.png
+            if not file_path.lower().endswith('.png'):
+                file_path += '.png'
+            
+            # 创建画布大小的QImage
+            canvas_size = self.canvas.size()
+            image = QImage(canvas_size, QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.white)  # 白色背景
+            
+            # 使用QPainter将画布内容绘制到QImage上
+            painter = QPainter(image)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            
+            # 复制画布的绘制逻辑
+            # 应用变换：平移和缩放
+            painter.translate(self.canvas.pan_offset.x(), self.canvas.pan_offset.y())
+            painter.scale(self.canvas.zoom_factor, self.canvas.zoom_factor)
+            
+            # 绘制所有形状
+            for shape in self.canvas.shapes_list:
+                if self.canvas.layer_manager:
+                    layer_id = shape.layer_id if hasattr(shape, 'layer_id') else None
+                    if layer_id is not None:
+                        # 检查图层可见性
+                        if not self.canvas.layer_manager.get_layer_visibility(layer_id):
+                            continue
+                        # 应用图层不透明度
+                        if layer_id in self.canvas.layer_manager.layers:
+                            opacity = self.canvas.layer_manager.layers[layer_id].opacity
+                            painter.setOpacity(opacity)
+                
+                shape.draw(painter)
+                painter.setOpacity(1.0)  # 重置透明度
+            
+            painter.end()
+            
+            # 保存图片
+            success = image.save(file_path, 'PNG')
+            
+            if success:
+                self.statusbar.showMessage(f"已保存PNG图片: {file_path}", 3000)
+                # 注意：保存为PNG时不更新current_file，因为无法从PNG加载回来
+            else:
+                raise Exception("图片保存失败")
+            
+        except Exception as e:
+            QMessageBox.critical(self, "错误", f"保存PNG图片失败: {str(e)}")
             
     def clear_canvas(self):
         """清空画布"""
@@ -589,6 +1694,58 @@ class MainWindow(QMainWindow):
         
         self.statusbar.showMessage("布局已重置", 2000)
 
+    def canvas_settings(self):
+        """画布设置对话框"""
+        from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QSpinBox, QPushButton
+        
+        dialog = QDialog(self)
+        dialog.setWindowTitle("画布设置")
+        dialog.setFixedSize(300, 200)
+        
+        layout = QVBoxLayout(dialog)
+        
+        # 当前画布尺寸
+        current_size = self.canvas.size()
+        
+        # 宽度设置
+        width_layout = QHBoxLayout()
+        width_layout.addWidget(QLabel("宽度:"))
+        width_spin = QSpinBox()
+        width_spin.setRange(400, 3000)
+        width_spin.setValue(current_size.width())
+        width_layout.addWidget(width_spin)
+        width_layout.addWidget(QLabel("像素"))
+        layout.addLayout(width_layout)
+        
+        # 高度设置
+        height_layout = QHBoxLayout()
+        height_layout.addWidget(QLabel("高度:"))
+        height_spin = QSpinBox()
+        height_spin.setRange(300, 2000)
+        height_spin.setValue(current_size.height())
+        height_layout.addWidget(height_spin)
+        height_layout.addWidget(QLabel("像素"))
+        layout.addLayout(height_layout)
+        
+        # 按钮
+        button_layout = QHBoxLayout()
+        ok_button = QPushButton("确定")
+        cancel_button = QPushButton("取消")
+        button_layout.addWidget(ok_button)
+        button_layout.addWidget(cancel_button)
+        layout.addLayout(button_layout)
+        
+        # 连接信号
+        ok_button.clicked.connect(dialog.accept)
+        cancel_button.clicked.connect(dialog.reject)
+        
+        # 显示对话框
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            new_width = width_spin.value()
+            new_height = height_spin.value()
+            self.canvas.setFixedSize(new_width, new_height)
+            self.statusbar.showMessage(f"画布尺寸已设置为 {new_width}x{new_height}", 3000)
+
     def show_about(self):
         """显示关于对话框"""
         QMessageBox.about(self, "关于", 
@@ -597,7 +1754,7 @@ class MainWindow(QMainWindow):
                          "• 支持多种图形绘制和编辑\n"
                          "• 图层管理功能\n"
                          "• 详细属性设置\n"
-                         "• 撤销重做功能\n"
+                         "• 撤销功能\n"
                          "• 文件保存和加载\n\n"
                          "特色功能：图形缩放、属性面板、图层管理")
         
@@ -607,3 +1764,9 @@ class MainWindow(QMainWindow):
             event.accept()
         else:
             event.ignore()
+            
+    def resizeEvent(self, event):
+        """窗口大小变化事件"""
+        super().resizeEvent(event)
+        # 窗口大小改变时不再需要工具栏布局调整
+        pass

@@ -3,10 +3,11 @@
 负责图形的绘制、交互和管理
 """
 
-from PyQt6.QtWidgets import QWidget, QMenu, QColorDialog
-from PyQt6.QtCore import Qt, QPointF, pyqtSignal
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush
-from core.shapes import Line, Rectangle, Circle, Polygon, create_shape_from_dict
+from PyQt6.QtWidgets import QWidget, QMenu, QColorDialog, QInputDialog, QFontDialog, QTextEdit
+from PyQt6.QtCore import Qt, QPointF, pyqtSignal, QRectF
+from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QFont, QTextCursor
+from core.shapes import (Line, Rectangle, Circle, Ellipse, Curve, Polygon, Text, BezierCurve, 
+                         Triangle, Pentagon, Hexagon, Star, RoundedRectangle, create_shape_from_dict)
 
 
 class Canvas(QWidget):
@@ -43,7 +44,10 @@ class Canvas(QWidget):
         
         # 拖动相关
         self.last_mouse_pos = QPointF() # 上次鼠标位置
-        self.drag_start_pos = QPointF() # 拖动开始位置
+        self.drag_start_pos = QPointF() # 拖动开始位置（画布坐标）
+        self.drag_start_screen_pos = QPointF() # 拖动开始位置（屏幕坐标）
+        self.panning = False  # 是否正在拖动画布
+        self.pan_start_pos = QPointF()  # 画布拖动开始位置（屏幕坐标）
         
         # 当前绘制属性
         self.current_line_color = QColor("#000000")
@@ -51,9 +55,34 @@ class Canvas(QWidget):
         self.current_line_width = 2
         self.current_line_style = "solid"
         self.current_fill_enabled = False
+        self.current_smoothness = 0.5  # 曲线平滑度
+        
+        # 文本属性
+        self.current_font_family = "Microsoft YaHei"
+        self.current_font_size = 16
+        self.current_text_color = QColor("#000000")
+        
+        # 文本编辑器
+        self.text_editor = None  # 当前的文本编辑器
+        self.text_edit_position = None  # 文本编辑位置
+        
+        # 画笔类型
+        self.current_brush_type = "pencil"  # pencil, pen, brush
         
         # 图层管理
         self.layer_manager = None
+        
+        # 网格设置
+        self.grid_enabled = False       # 是否显示网格
+        self.grid_size = 20             # 网格大小（像素）
+        self.grid_color = QColor("#e0e0e0")  # 网格颜色
+        
+        # 视觉变换设置
+        self.zoom_factor = 1.0          # 缩放因子
+        self.min_zoom = 0.1             # 最小缩放
+        self.max_zoom = 5.0             # 最大缩放
+        self.zoom_step = 0.1            # 缩放步长
+        self.pan_offset = QPointF(0, 0) # 平移偏移量
         
         # 启用鼠标跟踪
         self.setMouseTracking(True)
@@ -80,6 +109,15 @@ class Canvas(QWidget):
             self.current_line_style = line_style
         if fill_enabled is not None:
             self.current_fill_enabled = fill_enabled
+            
+    def set_smoothness(self, smoothness):
+        """设置曲线平滑度"""
+        self.current_smoothness = smoothness
+        # 如果当前正在绘制曲线，更新其平滑度
+        if (self.current_shape and hasattr(self.current_shape, 'smoothness') and 
+            self.current_mode == "draw_curve"):
+            self.current_shape.smoothness = smoothness
+            self.update()
             
     def get_current_properties(self):
         """获取当前绘制属性"""
@@ -113,6 +151,15 @@ class Canvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         
+        # 应用视觉变换
+        painter.save()
+        painter.translate(self.pan_offset)
+        painter.scale(self.zoom_factor, self.zoom_factor)
+        
+        # 绘制网格（如果启用）
+        if self.grid_enabled:
+            self.draw_grid(painter)
+        
         # 绘制所有图形
         for shape in self.shapes_list:
             # 检查图形本身是否可见，以及其所在图层是否可见
@@ -141,55 +188,169 @@ class Canvas(QWidget):
             # 绘制到鼠标位置的临时线条
             if len(self.polygon_points) > 0:
                 painter.drawLine(self.polygon_points[-1], self.last_mouse_pos)
+        
+        # 恢复painter状态
+        painter.restore()
+        
+        # 显示画布尺寸和缩放信息（在屏幕坐标系中绘制，不受变换影响）
+        canvas_size = self.size()
+        size_text = f"{canvas_size.width()} x {canvas_size.height()}"
+        zoom_text = f"缩放: {self.zoom_factor:.1f}x"
+        
+        # 设置字体和颜色
+        font = QFont("Arial", 10)
+        painter.setFont(font)
+        painter.setPen(QPen(QColor(100, 100, 100)))
+        
+        # 计算文本尺寸
+        metrics = painter.fontMetrics()
+        size_rect = metrics.boundingRect(size_text)
+        zoom_rect = metrics.boundingRect(zoom_text)
+        
+        # 在右下角显示画布尺寸
+        margin = 10
+        size_pos = QPointF(canvas_size.width() - size_rect.width() - margin,
+                          canvas_size.height() - margin)
+        painter.drawText(size_pos, size_text)
+        
+        # 在画布尺寸上方显示缩放倍数
+        zoom_pos = QPointF(canvas_size.width() - zoom_rect.width() - margin,
+                          canvas_size.height() - margin - size_rect.height() - 5)
+        painter.drawText(zoom_pos, zoom_text)
                 
     def mousePressEvent(self, event):
         """鼠标按下事件"""
-        pos = QPointF(event.position())
-        self.last_mouse_pos = pos
-        self.drag_start_pos = pos
+        screen_pos = QPointF(event.position())
+        canvas_pos = self.screen_to_canvas(screen_pos)
+        
+        # 如果正在编辑文本，点击编辑器外部时完成编辑
+        if self.text_editor and not self.text_editor.geometry().contains(event.pos()):
+            self.finish_text_editing()
+            return
+        
+        self.last_mouse_pos = canvas_pos
+        self.drag_start_pos = canvas_pos
+        self.drag_start_screen_pos = screen_pos  # 保存屏幕坐标
+        
+        # 中键或空格键+左键用于拖动画布
+        if event.button() == Qt.MouseButton.MiddleButton or \
+           (event.button() == Qt.MouseButton.LeftButton and 
+            event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            self.panning = True
+            self.pan_start_pos = screen_pos
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
         
         if event.button() == Qt.MouseButton.LeftButton:
             if self.current_mode == "select":
-                self.handle_select_mode(pos)
+                self.handle_select_mode(canvas_pos)
             elif self.current_mode == "draw_polygon":
-                self.handle_polygon_drawing(pos)
+                self.handle_polygon_drawing(canvas_pos)
+            elif self.current_mode == "draw_bezier":
+                # 贝塞尔曲线通过点击添加控制点
+                if not self.drawing:
+                    self.start_drawing(canvas_pos)
+                else:
+                    self.handle_bezier_drawing(canvas_pos)
             else:
-                self.start_drawing(pos)
+                self.start_drawing(canvas_pos)
                 
         elif event.button() == Qt.MouseButton.RightButton:
             if self.current_mode == "draw_polygon" and self.drawing_polygon:
                 self.finish_polygon()
+            elif self.current_mode == "draw_bezier" and self.drawing:
+                # 右键完成贝塞尔曲线绘制（至少需要4个点）
+                if self.current_shape and len(self.current_shape.points) >= 4:
+                    self.finish_drawing()
             else:
-                self.handle_right_click(pos, event)
+                self.handle_right_click(canvas_pos, event)
                 
-        self.canvas_clicked.emit(pos)
+        self.canvas_clicked.emit(canvas_pos)
         
     def mouseMoveEvent(self, event):
         """鼠标移动事件"""
-        pos = QPointF(event.position())
-        self.last_mouse_pos = pos
+        screen_pos = QPointF(event.position())
+        canvas_pos = self.screen_to_canvas(screen_pos)
+        self.last_mouse_pos = canvas_pos
+        
+        # 处理画布拖动
+        if self.panning:
+            delta = screen_pos - self.pan_start_pos
+            self.pan_offset += delta
+            self.pan_start_pos = screen_pos
+            self.update()
+            return
         
         if self.drawing and self.current_shape:
+            # 吸附到网格（如果启用）
+            canvas_pos = self.snap_to_grid_point(canvas_pos)
+            
             # 更新正在绘制的图形
-            self.current_shape.update_points(pos)
+            if self.current_mode == "draw_curve":
+                # 曲线需要连续添加点
+                if hasattr(self.current_shape, 'add_point'):
+                    # 使用智能采样策略
+                    if self._should_add_curve_point(canvas_pos):
+                        self.current_shape.add_point(canvas_pos)
+            elif self.current_mode == "draw_bezier":
+                # Windows画图工具风格：拖动时更新控制点
+                if isinstance(self.current_shape, BezierCurve) and len(self.current_shape.points) == 4:
+                    if hasattr(self.current_shape, 'bezier_state'):
+                        if self.current_shape.bezier_state == "adjust_control1":
+                            # 调整第一个控制点
+                            self.current_shape.points[1] = canvas_pos
+                        elif self.current_shape.bezier_state == "adjust_control2":
+                            # 调整第二个控制点
+                            self.current_shape.points[2] = canvas_pos
+                elif len(self.current_shape.points) == 1:
+                    # 第二个点（终点）跟随鼠标
+                    pass
+            else:
+                # 其他图形使用update_points方法
+                self.current_shape.update_points(canvas_pos)
             self.update()
         elif self.resizing and self.selected_shape and self.resize_handle:
+            # 检查图形所在图层是否被锁定
+            if self.layer_manager and hasattr(self.selected_shape, 'layer_id'):
+                if self.layer_manager.is_layer_locked(self.selected_shape.layer_id):
+                    # 图层被锁定，不允许缩放
+                    return
+            
             # 缩放选中的图形
-            self.resize_shape(pos)
+            self.resize_shape(canvas_pos)
             self.update()
         elif self.dragging and self.selected_shape:
-            # 拖动选中的图形
-            dx = pos.x() - self.drag_start_pos.x()
-            dy = pos.y() - self.drag_start_pos.y()
-            self.selected_shape.move(dx, dy)
-            self.drag_start_pos = pos
+            # 检查图形位置是否被锁定
+            if hasattr(self.selected_shape, 'position_locked') and self.selected_shape.position_locked:
+                return
+            
+            # 检查图形所在图层是否被锁定
+            if self.layer_manager and hasattr(self.selected_shape, 'layer_id'):
+                if self.layer_manager.is_layer_locked(self.selected_shape.layer_id):
+                    # 图层被锁定，不允许移动
+                    return
+            
+            # 使用屏幕坐标计算移动距离，然后转换为画布坐标
+            # 这样可以避免缩放导致的速度不一致
+            screen_delta_x = screen_pos.x() - self.drag_start_screen_pos.x()
+            screen_delta_y = screen_pos.y() - self.drag_start_screen_pos.y()
+            
+            # 转换为画布坐标的增量（考虑缩放因子）
+            canvas_delta_x = screen_delta_x / self.zoom_factor
+            canvas_delta_y = screen_delta_y / self.zoom_factor
+            
+            # 拖动选中的图形（使用累积的增量）
+            self.selected_shape.move(canvas_delta_x, canvas_delta_y)
+            
+            # 更新起始位置为当前位置
+            self.drag_start_screen_pos = screen_pos
             self.update()
         elif self.drawing_polygon:
             # 多边形绘制时的鼠标跟踪
             self.update()
             
         # 更新鼠标光标
-        self.update_cursor(pos)
+        self.update_cursor(screen_pos)
     
     def get_shapes_by_layer(self, layer_id):
         """获取指定图层的所有图形"""
@@ -204,9 +365,19 @@ class Canvas(QWidget):
             
     def mouseReleaseEvent(self, event):
         """鼠标释放事件"""
+        # 处理画布拖动结束
+        if (event.button() == Qt.MouseButton.MiddleButton or 
+            event.button() == Qt.MouseButton.LeftButton) and self.panning:
+            self.panning = False
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        
         if event.button() == Qt.MouseButton.LeftButton:
+            # 对于贝塞尔曲线和多边形，不在鼠标释放时完成绘制
+            # 这些图形需要多次点击才能完成
             if self.drawing and self.current_shape:
-                self.finish_drawing()
+                if self.current_mode not in ["draw_bezier", "draw_polygon"]:
+                    self.finish_drawing()
             elif self.dragging:
                 self.dragging = False
             elif self.resizing:
@@ -299,10 +470,86 @@ class Canvas(QWidget):
             new_radius = ((pos.x() - center.x()) ** 2 + (pos.y() - center.y()) ** 2) ** 0.5
             self.selected_shape.radius = max(5, new_radius)  # 最小半径为5
             
-    def update_cursor(self, pos):
+    def _should_add_curve_point(self, pos):
+        """智能判断是否应该添加曲线点"""
+        if not hasattr(self.current_shape, 'raw_points') or len(self.current_shape.raw_points) == 0:
+            return True
+            
+        raw_points = self.current_shape.raw_points
+        
+        # 距离检测：最小距离阈值
+        min_distance = 5.0
+        last_point = raw_points[-1]
+        distance = ((pos.x() - last_point.x()) ** 2 + (pos.y() - last_point.y()) ** 2) ** 0.5
+        
+        if distance < min_distance:
+            return False
+            
+        # 如果只有一个点，直接添加
+        if len(raw_points) < 2:
+            return True
+            
+        # 角度检测：避免添加共线的点
+        if len(raw_points) >= 2:
+            p1 = raw_points[-2]
+            p2 = raw_points[-1]
+            p3 = pos
+            
+            # 计算角度变化
+            import math
+            
+            # 向量 p1->p2 和 p2->p3
+            v1 = (p2.x() - p1.x(), p2.y() - p1.y())
+            v2 = (p3.x() - p2.x(), p3.y() - p2.y())
+            
+            # 计算向量长度
+            len1 = (v1[0] ** 2 + v1[1] ** 2) ** 0.5
+            len2 = (v2[0] ** 2 + v2[1] ** 2) ** 0.5
+            
+            if len1 > 0 and len2 > 0:
+                # 计算夹角余弦值
+                cos_angle = (v1[0] * v2[0] + v1[1] * v2[1]) / (len1 * len2)
+                cos_angle = max(-1, min(1, cos_angle))  # 限制在[-1, 1]范围内
+                
+                # 如果角度变化太小（接近直线），且距离不够远，则跳过
+                angle_threshold = math.cos(math.radians(10))  # 10度阈值
+                if cos_angle > angle_threshold and distance < min_distance * 2:
+                    return False
+        
+        # 速度检测：如果移动太快，增加采样密度
+        if hasattr(self, 'last_curve_time'):
+            import time
+            current_time = time.time()
+            time_diff = current_time - self.last_curve_time
+            
+            if time_diff > 0:
+                speed = distance / time_diff
+                # 高速移动时降低距离阈值
+                if speed > 500:  # 像素/秒
+                    min_distance = max(2.0, min_distance * 0.5)
+                    
+        # 更新时间戳
+        import time
+        self.last_curve_time = time.time()
+        
+        return distance >= min_distance
+
+    def update_cursor(self, screen_pos):
         """更新鼠标光标"""
+        # 如果正在拖动画布，不改变光标
+        if self.panning:
+            return
+            
+        # 检查是否按住Shift键（准备拖动画布）
+        from PyQt6.QtWidgets import QApplication
+        modifiers = QApplication.keyboardModifiers()
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            return
+        
         if self.current_mode == "select" and self.selected_shape:
-            handle = self.get_resize_handle_at_pos(pos)
+            canvas_pos = self.screen_to_canvas(screen_pos)
+            handle = self.get_resize_handle_at_pos(canvas_pos)
             if handle:
                 # 根据控制点设置不同的光标
                 if handle in ['top_left', 'bottom_right']:
@@ -320,6 +567,14 @@ class Canvas(QWidget):
              
     def handle_polygon_drawing(self, pos):
         """处理多边形绘制"""
+        # 检查当前活动图层是否被锁定
+        if self.layer_manager:
+            active_layer_id = self.layer_manager.get_active_layer_id()
+            if active_layer_id and self.layer_manager.is_layer_locked(active_layer_id):
+                # 图层被锁定，不允许绘制
+                print(f"图层 {active_layer_id} 已锁定，无法绘制多边形")
+                return
+        
         if not self.drawing_polygon:
             # 开始绘制多边形
             self.drawing_polygon = True
@@ -330,8 +585,62 @@ class Canvas(QWidget):
             
         self.update()
         
+    def handle_bezier_drawing(self, pos):
+        """处理贝塞尔曲线绘制 - Windows画图工具风格"""
+        # 吸附到网格
+        pos = self.snap_to_grid_point(pos)
+        
+        # 检查当前活动图层是否被锁定
+        if self.layer_manager:
+            active_layer_id = self.layer_manager.get_active_layer_id()
+            if active_layer_id and self.layer_manager.is_layer_locked(active_layer_id):
+                return
+        
+        if not self.current_shape or not isinstance(self.current_shape, BezierCurve):
+            return
+        
+        # Windows画图工具风格：
+        # 第1次点击已经设置了起点
+        # 第2次点击：设置终点，同时初始化两个控制点在中点
+        if len(self.current_shape.points) == 1:
+            start = self.current_shape.points[0]
+            end = pos
+            # 控制点初始都在直线的中点
+            mid = QPointF((start.x() + end.x()) / 2, (start.y() + end.y()) / 2)
+            self.current_shape.points = [start, mid, mid, end]
+            self.current_shape.bezier_state = "adjust_control1"  # 进入调整控制点1的状态
+            self.update()
+        
+        # 第3次点击：确认控制点1的位置
+        elif len(self.current_shape.points) == 4 and hasattr(self.current_shape, 'bezier_state'):
+            if self.current_shape.bezier_state == "adjust_control1":
+                self.current_shape.bezier_state = "adjust_control2"  # 进入调整控制点2的状态
+                self.update()
+            # 第4次点击：确认控制点2的位置，完成绘制
+            elif self.current_shape.bezier_state == "adjust_control2":
+                self.finish_drawing()
+    
+    def snap_to_grid_point(self, pos):
+        """将点吸附到网格"""
+        if hasattr(self, 'snap_to_grid') and self.snap_to_grid and self.grid_enabled:
+            x = round(pos.x() / self.grid_size) * self.grid_size
+            y = round(pos.y() / self.grid_size) * self.grid_size
+            return QPointF(x, y)
+        return pos
+        
     def start_drawing(self, pos):
         """开始绘制图形"""
+        # 吸附到网格
+        pos = self.snap_to_grid_point(pos)
+        
+        # 检查当前活动图层是否被锁定
+        if self.layer_manager:
+            active_layer_id = self.layer_manager.get_active_layer_id()
+            if active_layer_id and self.layer_manager.is_layer_locked(active_layer_id):
+                # 图层被锁定，不允许绘制
+                print(f"图层 {active_layer_id} 已锁定，无法绘制图形")
+                return
+        
         self.drawing = True
         
         if self.current_mode == "draw_line":
@@ -340,19 +649,53 @@ class Canvas(QWidget):
             self.current_shape = Rectangle(pos.x(), pos.y(), pos.x(), pos.y())
         elif self.current_mode == "draw_circle":
             self.current_shape = Circle(pos.x(), pos.y(), 0)
+        elif self.current_mode == "draw_ellipse":
+            self.current_shape = Ellipse(pos.x(), pos.y(), pos.x(), pos.y())
+        elif self.current_mode == "draw_curve":
+            self.current_shape = Curve([pos], self.current_brush_type)
+            # 设置平滑度
+            if hasattr(self.current_shape, 'smoothness'):
+                self.current_shape.smoothness = self.current_smoothness
+        elif self.current_mode == "draw_text":
+            # 文本工具：在画布上创建文本编辑器
+            self.create_text_editor(pos)
+            return
+        elif self.current_mode == "draw_bezier":
+            # 贝塞尔曲线：需要4个点（起点、控制点1、控制点2、终点）
+            self.current_shape = BezierCurve([pos])
+            self.drawing = True  # 设置绘制状态
+        elif self.current_mode == "draw_triangle":
+            self.current_shape = Triangle(pos.x(), pos.y(), pos.x(), pos.y())
+        elif self.current_mode == "draw_pentagon":
+            self.current_shape = Pentagon(pos.x(), pos.y(), pos.x(), pos.y())
+        elif self.current_mode == "draw_hexagon":
+            self.current_shape = Hexagon(pos.x(), pos.y(), pos.x(), pos.y())
+        elif self.current_mode == "draw_star":
+            self.current_shape = Star(pos.x(), pos.y(), pos.x(), pos.y())
+        elif self.current_mode == "draw_rounded_rectangle":
+            self.current_shape = RoundedRectangle(pos.x(), pos.y(), pos.x(), pos.y())
             
         if self.current_shape:
             self.apply_properties_to_shape(self.current_shape)
+            self.update()  # 触发重绘以显示新图形
             
     def finish_drawing(self):
         """完成图形绘制"""
         if self.current_shape:
+            # 清除贝塞尔曲线的绘制状态
+            if isinstance(self.current_shape, BezierCurve) and hasattr(self.current_shape, 'bezier_state'):
+                self.current_shape.bezier_state = None
+            
             self.shapes_list.append(self.current_shape)
+            print(f"[Canvas] 图形已添加，当前图形总数: {len(self.shapes_list)}")
             self.current_shape = None
             
-            # 通知主窗口保存状态（用于撤销重做）
+            # 通知主窗口保存状态（用于撤销）
             if hasattr(self.parent(), 'save_state'):
+                print(f"[Canvas] 调用主窗口的save_state")
                 self.parent().save_state()
+            else:
+                print(f"[Canvas] 警告：主窗口没有save_state方法")
             
         self.drawing = False
         self.update()
@@ -374,6 +717,82 @@ class Canvas(QWidget):
             self.finish_polygon()
         elif self.drawing:
             self.finish_drawing()
+            
+    def create_text_editor(self, pos):
+        """在指定位置创建文本编辑器"""
+        # 如果已有文本编辑器，先完成之前的编辑
+        if self.text_editor:
+            self.finish_text_editing()
+        
+        # 将画布坐标转换为屏幕坐标
+        screen_pos = self.canvas_to_screen(pos)
+        
+        # 创建文本编辑器
+        self.text_editor = QTextEdit(self)
+        self.text_edit_position = pos
+        
+        # 设置字体
+        font = QFont(self.current_font_family, self.current_font_size)
+        self.text_editor.setFont(font)
+        
+        # 设置文本颜色
+        self.text_editor.setStyleSheet(f"""
+            QTextEdit {{
+                background-color: white;
+                border: 2px dashed #3b82f6;
+                border-radius: 2px;
+                padding: 4px;
+                color: {self.current_text_color.name()};
+            }}
+        """)
+        
+        # 设置初始大小和位置
+        initial_width = 200
+        initial_height = 100
+        self.text_editor.setGeometry(
+            int(screen_pos.x()),
+            int(screen_pos.y()),
+            initial_width,
+            initial_height
+        )
+        
+        # 显示并获取焦点
+        self.text_editor.show()
+        self.text_editor.setFocus()
+        
+    def finish_text_editing(self):
+        """完成文本编辑"""
+        if not self.text_editor:
+            return
+        
+        # 获取文本内容
+        text_content = self.text_editor.toPlainText().strip()
+        
+        if text_content:
+            # 创建Text对象
+            text_shape = Text(
+                self.text_edit_position.x(),
+                self.text_edit_position.y(),
+                text_content,
+                self.current_font_family,
+                self.current_font_size
+            )
+            text_shape.text_color = self.current_text_color
+            
+            # 添加到图形列表
+            self.shapes_list.append(text_shape)
+            
+            # 通知主窗口保存状态
+            if hasattr(self.parent(), 'save_state'):
+                self.parent().save_state()
+        
+        # 删除文本编辑器
+        self.text_editor.deleteLater()
+        self.text_editor = None
+        self.text_edit_position = None
+        
+        # 更新画布
+        self.update()
             
     def select_shape(self, shape):
         """选中图形"""
@@ -398,6 +817,13 @@ class Canvas(QWidget):
     def delete_selected_shape(self):
         """删除选中的图形"""
         if self.selected_shape and self.selected_shape in self.shapes_list:
+            # 检查图形所在图层是否被锁定
+            if self.layer_manager and hasattr(self.selected_shape, 'layer_id'):
+                if self.layer_manager.is_layer_locked(self.selected_shape.layer_id):
+                    # 图层被锁定，不允许删除
+                    print(f"图层 {self.selected_shape.layer_id} 已锁定，无法删除图形")
+                    return
+            
             # 通知主窗口保存状态（用于撤销重做）
             if hasattr(self.parent(), 'save_state'):
                 self.parent().save_state()
@@ -442,6 +868,79 @@ class Canvas(QWidget):
             self.deselect_shape()
         else:
             super().keyPressEvent(event)
+    
+    def wheelEvent(self, event):
+        """鼠标滚轮事件"""
+        # 检查是否按下了Ctrl键
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            # 获取鼠标位置
+            mouse_pos = QPointF(event.position())
+            
+            # 计算缩放因子
+            if event.angleDelta().y() > 0:
+                # 向上滚动，放大
+                scale_factor = 1 + self.zoom_step
+            else:
+                # 向下滚动，缩小
+                scale_factor = 1 - self.zoom_step
+            
+            # 检查缩放限制
+            new_zoom = self.zoom_factor * scale_factor
+            if new_zoom < self.min_zoom or new_zoom > self.max_zoom:
+                return
+            
+            # 执行视觉缩放
+            self.zoom_at_point(mouse_pos, scale_factor)
+            
+            # 阻止事件传播
+            event.accept()
+        else:
+            # 如果没有按Ctrl键，传递给父类处理
+            super().wheelEvent(event)
+    
+    def zoom_at_point(self, point, scale_factor):
+        """在指定点进行视觉缩放"""
+        # 保存旧的缩放因子
+        old_zoom = self.zoom_factor
+        
+        # 更新缩放因子
+        self.zoom_factor *= scale_factor
+        
+        # 限制缩放范围
+        self.zoom_factor = max(self.min_zoom, min(self.max_zoom, self.zoom_factor))
+        
+        # 如果缩放因子没有实际改变，直接返回
+        if abs(self.zoom_factor - old_zoom) < 0.001:
+            return
+        
+        # 计算实际的缩放比例
+        actual_scale = self.zoom_factor / old_zoom
+        
+        # 调整平移偏移量，使缩放围绕鼠标位置进行
+        # 计算缩放前鼠标位置对应的画布坐标
+        canvas_point = (point - self.pan_offset) / old_zoom
+        
+        # 计算新的平移偏移量，使鼠标位置在缩放后保持不变
+        self.pan_offset = point - canvas_point * self.zoom_factor
+        
+        # 更新显示
+        self.update()
+    
+    def reset_zoom(self):
+        """重置缩放到100%"""
+        if abs(self.zoom_factor - 1.0) < 0.001:
+            return
+        
+        # 重置缩放和平移
+        self.zoom_factor = 1.0
+        self.pan_offset = QPointF(0, 0)
+        
+        # 更新显示
+        self.update()
+    
+    def get_zoom_factor(self):
+        """获取当前缩放因子"""
+        return self.zoom_factor
     
     def handle_right_click(self, pos, event):
         """处理右键点击事件"""
@@ -501,8 +1000,69 @@ class Canvas(QWidget):
         color = QColorDialog.getColor(shape.line_color, self, "选择线条颜色")
         if color.isValid():
             shape.line_color = color
+    
+    def draw_grid(self, painter):
+        """绘制网格"""
+        # 设置网格画笔
+        grid_pen = QPen(self.grid_color)
+        grid_pen.setWidth(1)
+        grid_pen.setStyle(Qt.PenStyle.SolidLine)
+        painter.setPen(grid_pen)
+        
+        # 获取画布尺寸
+        width = self.width()
+        height = self.height()
+        
+        # 绘制垂直线
+        x = 0
+        while x <= width:
+            painter.drawLine(x, 0, x, height)
+            x += self.grid_size
+        
+        # 绘制水平线
+        y = 0
+        while y <= height:
+            painter.drawLine(0, y, width, y)
+            y += self.grid_size
+    
+    def toggle_grid(self):
+        """切换网格显示状态"""
+        self.grid_enabled = not self.grid_enabled
+        self.update()
+        return self.grid_enabled
+    
+    def set_grid_enabled(self, enabled):
+        """设置网格显示状态"""
+        self.grid_enabled = enabled
+        self.update()
+    
+    def set_grid_size(self, size):
+        """设置网格大小"""
+        self.grid_size = max(5, min(100, size))  # 限制在5-100像素之间
+        if self.grid_enabled:
             self.update()
     
+    def set_grid_color(self, color):
+        """设置网格颜色"""
+        self.grid_color = QColor(color)
+        if self.grid_enabled:
+            self.update()
+            self.update()
+    
+    def screen_to_canvas(self, screen_point):
+        """将屏幕坐标转换为画布坐标"""
+        # 先减去平移偏移，再除以缩放因子
+        canvas_x = (screen_point.x() - self.pan_offset.x()) / self.zoom_factor
+        canvas_y = (screen_point.y() - self.pan_offset.y()) / self.zoom_factor
+        return QPointF(canvas_x, canvas_y)
+    
+    def canvas_to_screen(self, canvas_point):
+        """将画布坐标转换为屏幕坐标"""
+        # 先乘以缩放因子，再加上平移偏移
+        screen_x = canvas_point.x() * self.zoom_factor + self.pan_offset.x()
+        screen_y = canvas_point.y() * self.zoom_factor + self.pan_offset.y()
+        return QPointF(screen_x, screen_y)
+
     def change_shape_fill_color(self, shape):
         """更改图形填充颜色"""
         color = QColorDialog.getColor(shape.fill_color, self, "选择填充颜色")

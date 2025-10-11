@@ -4,7 +4,7 @@
 
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QListWidget, 
                              QListWidgetItem, QPushButton, QLabel, QCheckBox,
-                             QMenu, QMessageBox)
+                             QMenu, QMessageBox, QSizePolicy, QInputDialog)
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor
 
@@ -20,9 +20,9 @@ class LayerItem(QListWidgetItem):
         self.locked = False
         self.opacity = 1.0
         
-        self.setText(layer_name)
-        self.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | 
-                     Qt.ItemFlag.ItemIsEditable)
+        # 不设置文本，因为使用自定义控件显示
+        # self.setText(layer_name)
+        self.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
 
 
 class LayerWidget(QWidget):
@@ -35,25 +35,53 @@ class LayerWidget(QWidget):
         
     def setup_ui(self):
         layout = QHBoxLayout()
-        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setContentsMargins(4, 2, 4, 2)  # 减少边距以更好地对齐选择背景
+        layout.setSpacing(6)  # 减少间距
         
         # 可见性复选框
         self.visible_checkbox = QCheckBox()
         self.visible_checkbox.setChecked(self.layer_item.visible)
         self.visible_checkbox.toggled.connect(self.on_visibility_changed)
+        self.visible_checkbox.setFixedSize(18, 18)  # 固定复选框大小
         layout.addWidget(self.visible_checkbox)
         
-        # 图层名称标签
+        # 图层名称标签 - 设置为可拉伸，确保有足够空间
         self.name_label = QLabel(self.layer_item.layer_name)
-        layout.addWidget(self.name_label)
+        self.name_label.setMinimumWidth(80)  # 减少最小宽度
+        self.name_label.setMaximumHeight(24)  # 调整高度
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.name_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.name_label, 1)  # 设置拉伸因子为1
         
         # 锁定按钮
         self.lock_button = QPushButton("🔓")
-        self.lock_button.setMaximumWidth(30)
+        self.lock_button.setFixedSize(24, 20)  # 调整按钮大小以更好匹配
+        self.lock_button.setStyleSheet("""
+            QPushButton {
+                border: 1px solid #ccc;
+                border-radius: 3px;
+                background-color: transparent;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                background-color: rgba(0, 0, 0, 0.1);
+            }
+        """)
         self.lock_button.clicked.connect(self.toggle_lock)
         layout.addWidget(self.lock_button)
         
         self.setLayout(layout)
+        
+        # 设置固定高度以确保与选择背景对齐
+        self.setFixedHeight(26)
+        
+        # 设置背景为透明，让选择背景完全显示
+        self.setStyleSheet("""
+            LayerWidget {
+                background-color: transparent;
+                border: none;
+            }
+        """)
         
     def on_visibility_changed(self, visible):
         self.layer_item.visible = visible
@@ -67,6 +95,13 @@ class LayerWidget(QWidget):
     def toggle_lock(self):
         self.layer_item.locked = not self.layer_item.locked
         self.lock_button.setText("🔒" if self.layer_item.locked else "🔓")
+        
+        # 通过父级图层管理器发出锁定状态变化信号
+        layer_manager = self.parent()
+        while layer_manager and not isinstance(layer_manager, LayerManager):
+            layer_manager = layer_manager.parent()
+        if layer_manager:
+            layer_manager.layer_lock_changed.emit(self.layer_item.layer_id, self.layer_item.locked)
 
 
 class LayerManager(QWidget):
@@ -76,6 +111,7 @@ class LayerManager(QWidget):
     layer_added = pyqtSignal(str, int)  # 图层名称, 图层ID
     layer_removed = pyqtSignal(int)     # 图层ID
     layer_visibility_changed = pyqtSignal(int, bool)  # 图层ID, 可见性
+    layer_lock_changed = pyqtSignal(int, bool)  # 图层ID, 锁定状态
     layer_order_changed = pyqtSignal(list)  # 新的图层顺序
     active_layer_changed = pyqtSignal(int)  # 活动图层ID
     
@@ -101,9 +137,37 @@ class LayerManager(QWidget):
         self.layer_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
         self.layer_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)  # 允许多选
         self.layer_list.itemSelectionChanged.connect(self.on_selection_changed)
-        self.layer_list.itemChanged.connect(self.on_item_renamed)
+        # 移除itemChanged连接，因为不再使用QListWidgetItem的编辑功能
+        # self.layer_list.itemChanged.connect(self.on_item_renamed)
         self.layer_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.layer_list.customContextMenuRequested.connect(self.show_context_menu)
+        
+        # 设置图层列表样式，确保选择背景正确显示
+        self.layer_list.setStyleSheet("""
+            QListWidget {
+                background-color: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 4px;
+                outline: none;
+            }
+            QListWidget::item {
+                border: none;
+                padding: 0px;
+                margin: 1px;
+                border-radius: 3px;
+            }
+            QListWidget::item:selected {
+                background-color: #3b82f6;
+                border: none;
+            }
+            QListWidget::item:hover {
+                background-color: #f1f5f9;
+            }
+            QListWidget::item:selected:hover {
+                background-color: #2563eb;
+            }
+        """)
+        
         layout.addWidget(self.layer_list)
         
         # 按钮区域
@@ -162,6 +226,9 @@ class LayerManager(QWidget):
             layer_widget.visible_checkbox.toggled.connect(
                 lambda visible, lid=self.next_layer_id: self.layer_visibility_changed.emit(lid, visible)
             )
+            
+            # 设置列表项的尺寸提示，确保与widget对齐
+            layer_item.setSizeHint(layer_widget.sizeHint())
             
             self.layer_list.setItemWidget(layer_item, layer_widget)
             
@@ -323,10 +390,19 @@ class LayerManager(QWidget):
             self.active_layer_id = current_item.layer_id
             self.active_layer_changed.emit(current_item.layer_id)
             
-    def on_item_renamed(self, item):
-        """图层重命名时的处理"""
-        if isinstance(item, LayerItem):
-            item.layer_name = item.text()
+    def rename_layer_dialog(self, item):
+        """显示重命名对话框"""
+        if not isinstance(item, LayerItem):
+            return
+            
+        current_name = item.layer_name
+        new_name, ok = QInputDialog.getText(
+            self, "重命名图层", "输入新的图层名称:", text=current_name
+        )
+        
+        if ok and new_name.strip() and new_name != current_name:
+            # 更新图层名称
+            item.layer_name = new_name.strip()
             # 更新控件显示
             widget = self.layer_list.itemWidget(item)
             if widget:
@@ -348,7 +424,7 @@ class LayerManager(QWidget):
         action = menu.exec(self.layer_list.mapToGlobal(position))
         
         if action == rename_action:
-            self.layer_list.editItem(item)
+            self.rename_layer_dialog(item)
         elif action == duplicate_action:
             self.duplicate_layer()
         elif action == delete_action:
@@ -392,6 +468,10 @@ class LayerManager(QWidget):
             layer_widget.visible_checkbox.toggled.connect(
                 lambda visible, lid=layer_info['id']: self.layer_visibility_changed.emit(lid, visible)
             )
+            
+            # 设置列表项的尺寸提示，确保与widget对齐
+            layer_item.setSizeHint(layer_widget.sizeHint())
+            
             self.layer_list.setItemWidget(layer_item, layer_widget)
             
         # 更新下一个图层ID

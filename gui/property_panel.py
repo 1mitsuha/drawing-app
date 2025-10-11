@@ -30,14 +30,19 @@ class ColorButton(QPushButton):
             self.color_changed.emit(color)
             
     def update_button_color(self):
+        # 使用更具体的选择器，避免影响其他按钮
         self.setStyleSheet(f"""
-            QPushButton {{
+            ColorButton {{
                 background-color: {self.current_color.name()};
                 border: 1px solid #ccc;
                 border-radius: 3px;
+                color: transparent;  /* 隐藏文字 */
             }}
-            QPushButton:hover {{
+            ColorButton:hover {{
                 border: 2px solid #999;
+            }}
+            ColorButton:pressed {{
+                border: 2px solid #666;
             }}
         """)
         
@@ -331,9 +336,7 @@ class PropertyPanel(QWidget):
         self.scale_x_spin.setRange(0.1, 10.0)
         self.scale_x_spin.setDecimals(2)
         self.scale_x_spin.setValue(1.0)
-        self.scale_x_spin.valueChanged.connect(
-            lambda value: self.emit_property_change('scale_x', value)
-        )
+        self.scale_x_spin.valueChanged.connect(self.on_scale_x_changed)
         transform_layout.addRow("X缩放:", self.scale_x_spin)
         
         # 缩放Y
@@ -341,9 +344,7 @@ class PropertyPanel(QWidget):
         self.scale_y_spin.setRange(0.1, 10.0)
         self.scale_y_spin.setDecimals(2)
         self.scale_y_spin.setValue(1.0)
-        self.scale_y_spin.valueChanged.connect(
-            lambda value: self.emit_property_change('scale_y', value)
-        )
+        self.scale_y_spin.valueChanged.connect(self.on_scale_y_changed)
         transform_layout.addRow("Y缩放:", self.scale_y_spin)
         
         # 锁定比例
@@ -363,6 +364,24 @@ class PropertyPanel(QWidget):
         """发射属性变化信号"""
         if not self.updating:
             self.property_changed.emit(property_name, value)
+            
+    def on_scale_x_changed(self, value):
+        """X缩放改变时的处理"""
+        if self.lock_aspect_check.isChecked() and not self.updating:
+            # 锁定比例时，同步更新Y缩放
+            self.updating = True
+            self.scale_y_spin.setValue(value)
+            self.updating = False
+        self.emit_property_change('scale_x', value)
+        
+    def on_scale_y_changed(self, value):
+        """Y缩放改变时的处理"""
+        if self.lock_aspect_check.isChecked() and not self.updating:
+            # 锁定比例时，同步更新X缩放
+            self.updating = True
+            self.scale_x_spin.setValue(value)
+            self.updating = False
+        self.emit_property_change('scale_y', value)
             
     def update_fill_controls(self, enabled):
         """更新填充控件状态"""

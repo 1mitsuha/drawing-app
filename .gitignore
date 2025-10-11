@@ -1,40 +1,42 @@
-# Python缓存文件
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
-
-# PyInstaller构建文件
-build/
+*.so
+.Python
+*.egg
+*.egg-info/
 dist/
-*.spec
+build/
+*.whl
 
-# 虚拟环境
-venv/
-env/
-ENV/
+# PyQt
+*.ui~
 
-# IDE文件
+# IDE
 .vscode/
 .idea/
 *.swp
 *.swo
-
-# 操作系统文件
+*~
 .DS_Store
-Thumbs.db
 
-# 日志文件
-*.log
+# 测试
+.pytest_cache/
+.coverage
+htmlcov/
 
 # 临时文件
+*.log
 *.tmp
-*.temp
+test_*.py
+!test_features.py
 
-# 测试覆盖率报告
-htmlcov/
-.coverage
-.pytest_cache/
+# 打包文件
+*.spec
+build/
+dist/
 
-# 其他
-*.egg-info/
-.eggs/
+# 用户文件
+*.json.bak
+*.json.tmp
