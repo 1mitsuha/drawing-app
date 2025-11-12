@@ -19,6 +19,7 @@ from gui.property_panel import PropertyPanel as DetailedPropertyPanel
 from gui.color_button import ColorButton
 from gui.icons import get_toolbar_icon
 from gui.styles import get_style
+from core.raster import LineAlgorithm, SSAAFramebuffer
 
 
 class FlowLayout(QLayout):
@@ -378,6 +379,7 @@ class MainWindow(QMainWindow):
         
         # 创建画布（稍后设置图层管理器）
         self.canvas = Canvas()
+        self.canvas.set_main_window(self)  # 设置主窗口引用，用于撤销功能
         content_splitter.addWidget(self.canvas)
         
         # 创建右侧面板容器
@@ -466,6 +468,10 @@ class MainWindow(QMainWindow):
         # 属性设置组
         property_group = self.create_property_controls_group()
         h_layout.addWidget(property_group)
+
+        # 光栅算法设置组
+        raster_group = self.create_raster_controls_group()
+        h_layout.addWidget(raster_group)
         
         h_layout.addStretch()
         
@@ -886,6 +892,97 @@ class MainWindow(QMainWindow):
         """)
         
         return group
+
+    def create_raster_controls_group(self):
+        """创建光栅算法控制组（线算法与抗锯齿）。"""
+        group = QWidget()
+        group_layout = QVBoxLayout(group)
+        group_layout.setSpacing(4)
+        group_layout.setContentsMargins(8, 6, 8, 6)
+
+        title_label = QLabel("光栅化")
+        title_label.setStyleSheet("""
+            QLabel {
+                font-weight: 600;
+                font-size: 12px;
+                color: #374151;
+                margin-bottom: 3px;
+            }
+        """)
+        group_layout.addWidget(title_label)
+
+        row_layout = QHBoxLayout()
+        row_layout.setSpacing(6)
+
+        # 线算法选择
+        algo_label = QLabel("线算法:")
+        algo_label.setFixedWidth(48)
+        row_layout.addWidget(algo_label)
+
+        self.algo_combo = QComboBox()
+        self.algo_combo.addItems(["Bresenham", "DDA", "Wu-AA"])  # 与 LineAlgorithm 对应
+        self.algo_combo.setFixedSize(100, 32)
+        self.algo_combo.currentIndexChanged.connect(self.on_algo_changed)
+        row_layout.addWidget(self.algo_combo)
+
+        # 开关：使用光栅化
+        self.raster_enable_checkbox = QCheckBox("启用")
+        self.raster_enable_checkbox.setChecked(True)
+        self.raster_enable_checkbox.toggled.connect(self.on_raster_enable_toggled)
+        row_layout.addWidget(self.raster_enable_checkbox)
+
+        group_layout.addLayout(row_layout)
+        
+        # 第二行：SSAA 反走样开关
+        row2_layout = QHBoxLayout()
+        row2_layout.setSpacing(6)
+        
+        ssaa_label = QLabel("反走样:")
+        ssaa_label.setFixedWidth(48)
+        row2_layout.addWidget(ssaa_label)
+        
+        self.ssaa_checkbox = QCheckBox("SSAA 2x")
+        self.ssaa_checkbox.setChecked(False)
+        self.ssaa_checkbox.setToolTip("超采样反走样：提升边缘平滑度\n仅影响新绘制的图形，已有图形保持原状")
+        self.ssaa_checkbox.toggled.connect(self.on_ssaa_toggled)
+        row2_layout.addWidget(self.ssaa_checkbox)
+        
+        row2_layout.addStretch()
+        
+        group_layout.addLayout(row2_layout)
+
+        group.setStyleSheet("""
+            QWidget {
+                background-color: #ffffff;
+                border: 1px solid #e5e7eb;
+                border-radius: 6px;
+                margin: 2px;
+                padding: 2px;
+            }
+        """)
+
+        return group
+
+    def on_algo_changed(self, idx: int):
+        """线段算法切换"""
+        if idx == 0:
+            self.canvas.line_algorithm = LineAlgorithm.BRESENHAM
+        elif idx == 1:
+            self.canvas.line_algorithm = LineAlgorithm.DDA
+        else:
+            self.canvas.line_algorithm = LineAlgorithm.WU_AA
+        self.canvas.update()
+
+    def on_raster_enable_toggled(self, enabled: bool):
+        """切换是否使用光栅化总开关。"""
+        self.canvas.use_rasterization = enabled
+        self.canvas.update()
+    
+    def on_ssaa_toggled(self, checked: bool):
+        """SSAA 反走样开关切换"""
+        self.canvas.set_ssaa_enabled(checked)
+        status = "已启用" if checked else "已禁用"
+        self.statusbar.showMessage(f"SSAA 反走样{status}（仅影响新绘制的图形，已有图形保持原状）", 4000)
         
     def on_drawing_tool_changed(self, button):
         """绘图工具改变事件"""
@@ -1615,51 +1712,64 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "错误", f"保存JSON文件失败: {str(e)}")
     
     def save_to_png(self, file_path):
-        """保存为PNG图片"""
+        """保存为PNG图片（支持光栅化管线与图层可见性）。"""
         try:
             # 确保文件扩展名为.png
             if not file_path.lower().endswith('.png'):
                 file_path += '.png'
             
-            # 创建画布大小的QImage
+            # 创建画布大小的QImage（用于导出）
             canvas_size = self.canvas.size()
-            image = QImage(canvas_size, QImage.Format.Format_ARGB32)
-            image.fill(Qt.GlobalColor.white)  # 白色背景
+            export_image = QImage(canvas_size, QImage.Format.Format_ARGB32)
+            export_image.fill(Qt.GlobalColor.white)  # 白色背景
             
-            # 使用QPainter将画布内容绘制到QImage上
-            painter = QPainter(image)
+            painter = QPainter(export_image)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             
-            # 复制画布的绘制逻辑
-            # 应用变换：平移和缩放
-            painter.translate(self.canvas.pan_offset.x(), self.canvas.pan_offset.y())
-            painter.scale(self.canvas.zoom_factor, self.canvas.zoom_factor)
-            
-            # 绘制所有形状
-            for shape in self.canvas.shapes_list:
-                if self.canvas.layer_manager:
-                    layer_id = shape.layer_id if hasattr(shape, 'layer_id') else None
-                    if layer_id is not None:
-                        # 检查图层可见性
-                        if not self.canvas.layer_manager.get_layer_visibility(layer_id):
-                            continue
-                        # 应用图层不透明度
+            # 如果光栅化启用，则使用光栅化管线导出；否则走传统绘制路径
+            if getattr(self.canvas, 'use_rasterization', True):
+                # 光栅化路径：直接把帧缓冲的内容贴图到导出 Image
+                # 先触发一次光栅化渲染（确保帧缓冲是最新的）
+                self.canvas._ensure_framebuffer_size()
+                self.canvas._rasterize_scene_to_framebuffer()
+                # 将帧缓冲内容绘制到导出图像（支持 SSAA）
+                if isinstance(self.canvas.framebuffer, SSAAFramebuffer):
+                    # SSAA 模式：绘制下采样后的图像
+                    self.canvas.framebuffer.draw_image_downsampled(painter)
+                else:
+                    # 普通模式：直接绘制
+                    self.canvas.framebuffer.draw_image(painter)
+            else:
+                # 传统路径：应用变换并逐图形绘制（尊重图层可见性与不透明度）
+                painter.translate(self.canvas.pan_offset.x(), self.canvas.pan_offset.y())
+                painter.scale(self.canvas.zoom_factor, self.canvas.zoom_factor)
+                
+                for shape in self.canvas.shapes_list:
+                    # 检查形状本身的可见性
+                    shape_visible = getattr(shape, 'visible', True)
+                    layer_visible = True
+                    opacity = 1.0
+                    
+                    if self.canvas.layer_manager and hasattr(shape, 'layer_id'):
+                        layer_id = shape.layer_id
+                        layer_visible = self.canvas.layer_manager.get_layer_visibility(layer_id)
+                        # 获取图层不透明度
                         if layer_id in self.canvas.layer_manager.layers:
                             opacity = self.canvas.layer_manager.layers[layer_id].opacity
-                            painter.setOpacity(opacity)
-                
-                shape.draw(painter)
-                painter.setOpacity(1.0)  # 重置透明度
+                    
+                    if shape_visible and layer_visible:
+                        painter.setOpacity(opacity)
+                        shape.draw(painter)
+                        painter.setOpacity(1.0)  # 重置
             
             painter.end()
             
             # 保存图片
-            success = image.save(file_path, 'PNG')
+            success = export_image.save(file_path, 'PNG')
             
             if success:
                 self.statusbar.showMessage(f"已保存PNG图片: {file_path}", 3000)
-                # 注意：保存为PNG时不更新current_file，因为无法从PNG加载回来
             else:
                 raise Exception("图片保存失败")
             

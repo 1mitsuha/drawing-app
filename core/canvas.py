@@ -8,6 +8,12 @@ from PyQt6.QtCore import Qt, QPointF, pyqtSignal, QRectF
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QFont, QTextCursor
 from core.shapes import (Line, Rectangle, Circle, Ellipse, Curve, Polygon, Text, BezierCurve, 
                          Triangle, Pentagon, Hexagon, Star, RoundedRectangle, create_shape_from_dict)
+from core.raster import Framebuffer, LineRenderer, LineAlgorithm, LineStyle, SSAAFramebuffer, create_framebuffer
+from core.raster.circle_renderer import draw_circle_midpoint, draw_ellipse_midpoint
+from core.raster.scanline import fill_polygon_scanline
+from core.raster.curve_sampling import sample_polyline, sample_bezier4
+from core.raster.transform import transform_points, get_center_from_bounds
+from core.raster.gradient import GradientFiller, fill_with_gradient
 
 
 class Canvas(QWidget):
@@ -46,6 +52,9 @@ class Canvas(QWidget):
         self.last_mouse_pos = QPointF() # 上次鼠标位置
         self.drag_start_pos = QPointF() # 拖动开始位置（画布坐标）
         self.drag_start_screen_pos = QPointF() # 拖动开始位置（屏幕坐标）
+        self.last_drag_screen_pos = QPointF() # 上次拖动位置（屏幕坐标，用于非Curve图形）
+        self.drag_start_shape_raw_points = []  # Curve拖动开始时的raw_points副本
+        self.drag_start_shape_points = []      # Curve拖动开始时的points副本
         self.panning = False  # 是否正在拖动画布
         self.pan_start_pos = QPointF()  # 画布拖动开始位置（屏幕坐标）
         
@@ -72,6 +81,9 @@ class Canvas(QWidget):
         # 图层管理
         self.layer_manager = None
         
+        # 主窗口引用（用于撤销功能）
+        self.main_window = None
+        
         # 网格设置
         self.grid_enabled = False       # 是否显示网格
         self.grid_size = 20             # 网格大小（像素）
@@ -86,10 +98,42 @@ class Canvas(QWidget):
         
         # 启用鼠标跟踪
         self.setMouseTracking(True)
+        
+        # ==================== 光栅化相关 ====================
+        # SSAA 反走样设置
+        self.enable_ssaa = False  # 是否启用超采样反走样
+        self.ssaa_scale = 2  # SSAA 倍数（2x 或 4x）
+        
+        # 使用QImage作为帧缓冲，维护两个framebuffer以支持混合渲染
+        # 普通framebuffer（用于非SSAA图形）
+        self.framebuffer_normal = Framebuffer(self.width(), self.height(), QColor(255, 255, 255, 0))
+        # SSAA framebuffer（用于SSAA图形）
+        self.framebuffer_ssaa = SSAAFramebuffer(self.width(), self.height(), QColor(255, 255, 255, 0), scale=self.ssaa_scale)
+        # 默认使用普通framebuffer（为了兼容性）
+        self.framebuffer = self.framebuffer_normal
+        
+        # 线段渲染器（为每个framebuffer创建）
+        self.line_renderer_normal = LineRenderer(self.framebuffer_normal)
+        self.line_renderer_ssaa = LineRenderer(self.framebuffer_ssaa)
+        # 默认使用普通渲染器
+        self.line_renderer = self.line_renderer_normal
+        # 当前线段算法与线型（可由UI切换）
+        self.line_algorithm = LineAlgorithm.BRESENHAM
+        self.line_style_enum = LineStyle.SOLID
+        # 是否启用光栅化（可在UI切换）；关闭时使用原QPainter路径绘制
+        self.use_rasterization = True
+        
+        # 双重缓冲优化（减少闪烁）
+        self.background_cache = None  # 背景图形缓存
+        self.cache_valid = False  # 缓存是否有效
     
     def set_layer_manager(self, layer_manager):
         """设置图层管理器"""
         self.layer_manager = layer_manager
+    
+    def set_main_window(self, main_window):
+        """设置主窗口引用（用于撤销功能）"""
+        self.main_window = main_window
     
     def set_drawing_mode(self, mode):
         """设置绘制模式"""
@@ -145,6 +189,10 @@ class Canvas(QWidget):
         # 设置图形的图层ID为当前活动图层
         if self.layer_manager:
             shape.layer_id = self.layer_manager.get_active_layer_id()
+        # 记录创建时的光栅化状态（支持混合渲染）
+        shape.use_rasterization = getattr(self, 'use_rasterization', True)
+        # 记录创建时的SSAA状态（每个图形记住创建时的反走样设置）
+        shape.use_ssaa = getattr(self, 'enable_ssaa', False)
         
     def paintEvent(self, event):
         """绘制事件"""
@@ -156,24 +204,53 @@ class Canvas(QWidget):
         painter.translate(self.pan_offset)
         painter.scale(self.zoom_factor, self.zoom_factor)
         
+        # 混合渲染模式：支持光栅化和非光栅化图形共存
+        # 1. 首先渲染所有需要光栅化的图形（按SSAA状态分组）
+        rasterized_shapes = [s for s in self.shapes_list if getattr(s, 'use_rasterization', False)]
+        if rasterized_shapes:
+            # 分离SSAA和非SSAA图形
+            normal_shapes = [s for s in rasterized_shapes if not getattr(s, 'use_ssaa', False)]
+            ssaa_shapes = [s for s in rasterized_shapes if getattr(s, 'use_ssaa', False)]
+            
+            # 渲染非SSAA图形
+            if normal_shapes:
+                self._rasterize_shapes_to_framebuffer(normal_shapes, use_ssaa=False)
+                self.framebuffer_normal.draw_image(painter)
+            
+            # 渲染SSAA图形
+            if ssaa_shapes:
+                self._rasterize_shapes_to_framebuffer(ssaa_shapes, use_ssaa=True)
+                self.framebuffer_ssaa.draw_image_downsampled(painter)
+        
+        # 2. 然后渲染所有非光栅化的图形（使用传统QPainter）
         # 绘制网格（如果启用）
         if self.grid_enabled:
             self.draw_grid(painter)
         
-        # 绘制所有图形
         for shape in self.shapes_list:
-            # 检查图形本身是否可见，以及其所在图层是否可见
-            shape_visible = shape.visible
+            # 跳过光栅化图形（已经渲染过了）
+            if getattr(shape, 'use_rasterization', False):
+                continue
+            
+            shape_visible = getattr(shape, 'visible', True)
             layer_visible = True
             if self.layer_manager and hasattr(shape, 'layer_id'):
                 layer_visible = self.layer_manager.get_layer_visibility(shape.layer_id)
-            
             if shape_visible and layer_visible:
                 shape.draw(painter)
-                
-        # 绘制当前正在绘制的图形
+        
+        # 3. 绘制正在绘制的图形（使用当前光栅化和SSAA状态）
         if self.current_shape:
-            self.current_shape.draw(painter)
+            if getattr(self, 'use_rasterization', True):
+                # 正在绘制的图形如果需要光栅化，使用当前SSAA设置
+                use_ssaa = getattr(self, 'enable_ssaa', False)
+                self._rasterize_shapes_to_framebuffer([self.current_shape], use_ssaa=use_ssaa)
+                if use_ssaa:
+                    self.framebuffer_ssaa.draw_image_downsampled(painter)
+                else:
+                    self.framebuffer_normal.draw_image(painter)
+            else:
+                self.current_shape.draw(painter)
             
         # 绘制多边形的临时线条
         if self.drawing_polygon and len(self.polygon_points) > 0:
@@ -330,20 +407,36 @@ class Canvas(QWidget):
                     # 图层被锁定，不允许移动
                     return
             
-            # 使用屏幕坐标计算移动距离，然后转换为画布坐标
-            # 这样可以避免缩放导致的速度不一致
-            screen_delta_x = screen_pos.x() - self.drag_start_screen_pos.x()
-            screen_delta_y = screen_pos.y() - self.drag_start_screen_pos.y()
+            # 计算屏幕坐标的总偏移量
+            total_screen_delta_x = screen_pos.x() - self.drag_start_screen_pos.x()
+            total_screen_delta_y = screen_pos.y() - self.drag_start_screen_pos.y()
             
-            # 转换为画布坐标的增量（考虑缩放因子）
-            canvas_delta_x = screen_delta_x / self.zoom_factor
-            canvas_delta_y = screen_delta_y / self.zoom_factor
+            # 转换为画布坐标的总偏移量
+            total_canvas_delta_x = total_screen_delta_x / self.zoom_factor
+            total_canvas_delta_y = total_screen_delta_y / self.zoom_factor
             
-            # 拖动选中的图形（使用累积的增量）
-            self.selected_shape.move(canvas_delta_x, canvas_delta_y)
+            # 对于Curve类型（画笔绘制的曲线），使用特殊的拖动处理来避免精度损失
+            if isinstance(self.selected_shape, Curve) and self.drag_start_shape_raw_points:
+                # 恢复到拖动开始时的位置，然后应用总偏移量
+                for i in range(len(self.selected_shape.raw_points)):
+                    self.selected_shape.raw_points[i] = QPointF(
+                        self.drag_start_shape_raw_points[i].x() + total_canvas_delta_x,
+                        self.drag_start_shape_raw_points[i].y() + total_canvas_delta_y
+                    )
+                for i in range(len(self.selected_shape.points)):
+                    self.selected_shape.points[i] = QPointF(
+                        self.drag_start_shape_points[i].x() + total_canvas_delta_x,
+                        self.drag_start_shape_points[i].y() + total_canvas_delta_y
+                    )
+            else:
+                # 其他图形：计算增量并移动
+                screen_delta_x = screen_pos.x() - self.last_drag_screen_pos.x()
+                screen_delta_y = screen_pos.y() - self.last_drag_screen_pos.y()
+                canvas_delta_x = screen_delta_x / self.zoom_factor
+                canvas_delta_y = screen_delta_y / self.zoom_factor
+                self.selected_shape.move(canvas_delta_x, canvas_delta_y)
+                self.last_drag_screen_pos = screen_pos
             
-            # 更新起始位置为当前位置
-            self.drag_start_screen_pos = screen_pos
             self.update()
         elif self.drawing_polygon:
             # 多边形绘制时的鼠标跟踪
@@ -405,6 +498,12 @@ class Canvas(QWidget):
             # 选中图形
             self.select_shape(clicked_shape)
             self.dragging = True
+            # 如果是Curve类型，保存初始点位置（用于精确拖动）
+            if isinstance(clicked_shape, Curve):
+                self.drag_start_shape_raw_points = [QPointF(p) for p in clicked_shape.raw_points]
+                self.drag_start_shape_points = [QPointF(p) for p in clicked_shape.points]
+            # 初始化拖动参考位置（用于非Curve图形）
+            self.last_drag_screen_pos = self.drag_start_screen_pos
         else:
             # 取消选择
             self.deselect_shape()
@@ -691,11 +790,11 @@ class Canvas(QWidget):
             self.current_shape = None
             
             # 通知主窗口保存状态（用于撤销）
-            if hasattr(self.parent(), 'save_state'):
+            if self.main_window and hasattr(self.main_window, 'save_state'):
                 print(f"[Canvas] 调用主窗口的save_state")
-                self.parent().save_state()
+                self.main_window.save_state()
             else:
-                print(f"[Canvas] 警告：主窗口没有save_state方法")
+                print(f"[Canvas] 警告：主窗口引用未设置或没有save_state方法")
             
         self.drawing = False
         self.update()
@@ -783,8 +882,8 @@ class Canvas(QWidget):
             self.shapes_list.append(text_shape)
             
             # 通知主窗口保存状态
-            if hasattr(self.parent(), 'save_state'):
-                self.parent().save_state()
+            if self.main_window and hasattr(self.main_window, 'save_state'):
+                self.main_window.save_state()
         
         # 删除文本编辑器
         self.text_editor.deleteLater()
@@ -825,8 +924,8 @@ class Canvas(QWidget):
                     return
             
             # 通知主窗口保存状态（用于撤销重做）
-            if hasattr(self.parent(), 'save_state'):
-                self.parent().save_state()
+            if self.main_window and hasattr(self.main_window, 'save_state'):
+                self.main_window.save_state()
                 
             self.shapes_list.remove(self.selected_shape)
             self.selected_shape = None
@@ -941,6 +1040,427 @@ class Canvas(QWidget):
     def get_zoom_factor(self):
         """获取当前缩放因子"""
         return self.zoom_factor
+    
+    def set_ssaa_enabled(self, enabled: bool):
+        """设置 SSAA 反走样开关。
+        
+        参数:
+            enabled: True 启用 SSAA，False 禁用
+            
+        注意：此开关仅影响新绘制的图形，已有图形保持原状
+        """
+        if self.enable_ssaa == enabled:
+            return
+        
+        self.enable_ssaa = enabled
+        self.cache_valid = False
+        
+        # 触发重绘（已有图形不受影响，新绘制的图形使用新设置）
+        self.update()
+
+    # ==================== 光栅化核心 ====================
+    def _ensure_framebuffer_size(self):
+        """保证帧缓冲尺寸与画布一致。"""
+        w, h = self.width(), self.height()
+        
+        # 检查普通framebuffer
+        fbw, fbh = self.framebuffer_normal.size()
+        if fbw != w or fbh != h:
+            self.framebuffer_normal.resize(w, h, QColor(255, 255, 255, 0))
+            self.line_renderer_normal = LineRenderer(self.framebuffer_normal)
+            self.cache_valid = False
+        
+        # 检查SSAA framebuffer
+        target_w, target_h = self.framebuffer_ssaa.get_target_size()
+        if target_w != w or target_h != h:
+            self.framebuffer_ssaa.resize(w, h, QColor(255, 255, 255, 0))
+            self.line_renderer_ssaa = LineRenderer(self.framebuffer_ssaa)
+            self.cache_valid = False
+    
+    def resizeEvent(self, event):
+        """画布尺寸变化时重建帧缓冲。"""
+        super().resizeEvent(event)
+        if hasattr(self, 'framebuffer'):
+            self._ensure_framebuffer_size()
+        self.update()
+
+    def _apply_fill_color_with_opacity(self, shape):
+        """应用填充颜色和透明度"""
+        fill_color = QColor(shape.fill_color)
+        opacity = getattr(shape, 'fill_opacity', 1.0)
+        fill_color.setAlphaF(opacity)
+        return fill_color
+    
+    def _should_use_gradient(self, shape):
+        """检查是否应该使用渐变填充"""
+        return getattr(shape, 'gradient_enabled', False) and getattr(shape, 'fill_enabled', False)
+    
+    def _get_shadow_offset(self, shape, scale=1):
+        """获取阴影偏移量（应用SSAA缩放）"""
+        if not getattr(shape, 'shadow_enabled', False):
+            return None
+        offset_x = int(getattr(shape, 'shadow_offset_x', 3) * scale)
+        offset_y = int(getattr(shape, 'shadow_offset_y', 3) * scale)
+        shadow_color = QColor(getattr(shape, 'shadow_color', QColor(128, 128, 128)))
+        blur = int(getattr(shape, 'shadow_blur', 5) * scale)
+        return (offset_x, offset_y, shadow_color, blur)
+    
+    def _fill_polygon_with_properties(self, shape, scaled_pts, scale, framebuffer):
+        """使用图形属性填充多边形（支持透明度、渐变）
+        
+        参数:
+            shape: 图形对象
+            scaled_pts: 缩放后的多边形顶点
+            scale: SSAA缩放因子
+            framebuffer: 目标framebuffer
+        """
+        if not getattr(shape, 'fill_enabled', False):
+            return
+        
+        # 检查是否使用渐变
+        if self._should_use_gradient(shape):
+            # 计算边界
+            xs = [p.x() for p in scaled_pts]
+            ys = [p.y() for p in scaled_pts]
+            bounds = (min(xs), min(ys), max(xs), max(ys))
+            
+            # 创建渐变填充器
+            start_color = QColor(getattr(shape, 'gradient_start_color', QColor(255, 255, 255)))
+            end_color = QColor(getattr(shape, 'gradient_end_color', QColor(0, 0, 0)))
+            gradient_type = getattr(shape, 'gradient_type', '线性渐变')
+            
+            # 应用透明度到渐变颜色
+            opacity = getattr(shape, 'fill_opacity', 1.0)
+            start_color.setAlphaF(start_color.alphaF() * opacity)
+            end_color.setAlphaF(end_color.alphaF() * opacity)
+            
+            gradient = GradientFiller(gradient_type, start_color, end_color, bounds)
+            fill_with_gradient(framebuffer, scaled_pts, gradient)
+        else:
+            # 使用纯色填充
+            fill_color = self._apply_fill_color_with_opacity(shape)
+            fill_polygon_scanline(framebuffer, scaled_pts, fill_color)
+    
+    def _get_shape_polygon_points(self, shape):
+        """获取预定义形状的多边形顶点坐标。
+        
+        参数:
+            shape: Triangle、Pentagon、Hexagon或Star对象
+            
+        返回:
+            QPointF列表，表示多边形的顶点
+        """
+        import math
+        
+        if isinstance(shape, Triangle):
+            # 三角形：顶部中点、左下、右下
+            x1, y1 = shape.start_point.x(), shape.start_point.y()
+            x2, y2 = shape.end_point.x(), shape.end_point.y()
+            cx = (x1 + x2) / 2
+            top = QPointF(cx, min(y1, y2))
+            left = QPointF(min(x1, x2), max(y1, y2))
+            right = QPointF(max(x1, x2), max(y1, y2))
+            return [top, left, right]
+            
+        elif isinstance(shape, (Pentagon, Hexagon, Star)):
+            # 五边形、六边形、五角星：计算正多边形顶点
+            x1, y1 = shape.start_point.x(), shape.start_point.y()
+            x2, y2 = shape.end_point.x(), shape.end_point.y()
+            cx = (x1 + x2) / 2
+            cy = (y1 + y2) / 2
+            rx = abs(x2 - x1) / 2
+            ry = abs(y2 - y1) / 2
+            
+            if isinstance(shape, Pentagon):
+                n = 5
+            elif isinstance(shape, Hexagon):
+                n = 6
+            elif isinstance(shape, Star):
+                n = 10  # 五角星需要10个顶点（5个外顶点+5个内顶点）
+            
+            points = []
+            for i in range(n):
+                angle = i * 2 * math.pi / n - math.pi / 2
+                if isinstance(shape, Star) and i % 2 == 1:
+                    # 五角星的内顶点半径缩小
+                    r_factor = 0.4
+                else:
+                    r_factor = 1.0
+                x = cx + rx * r_factor * math.cos(angle)
+                y = cy + ry * r_factor * math.sin(angle)
+                points.append(QPointF(x, y))
+            
+            return points
+        
+        return []
+    
+    def _rasterize_shapes_to_framebuffer(self, shapes, use_ssaa=False):
+        """将指定的图形列表光栅化到帧缓冲。
+
+        参数:
+            shapes: 要光栅化的图形列表
+            use_ssaa: 是否使用SSAA framebuffer
+            
+        注意：本阶段先实现基础算法：
+        - 直线：使用 LineRenderer (Bresenham/DDA)
+        - 圆/椭圆：中点法（支持填充）
+        - 其他形状暂时保留原 QPainter 走 fallback（后续逐步替换）
+        """
+        self._ensure_framebuffer_size()
+        
+        # 选择对应的framebuffer和line_renderer
+        if use_ssaa:
+            framebuffer = self.framebuffer_ssaa
+            line_renderer = self.line_renderer_ssaa
+        else:
+            framebuffer = self.framebuffer_normal
+            line_renderer = self.line_renderer_normal
+        
+        # 清空为透明，网格由上层单独绘制或未来加入背景渲染
+        framebuffer.clear(QColor(255, 255, 255, 0))
+
+        # 获取SSAA缩放因子
+        scale = getattr(framebuffer, 'scale', 1)
+
+        # 将指定的形状渲染到帧缓冲
+        for shape in shapes:
+            if not getattr(shape, 'visible', True):
+                continue
+            if self.layer_manager and hasattr(shape, 'layer_id'):
+                if not self.layer_manager.get_layer_visibility(shape.layer_id):
+                    continue
+
+            # 颜色与线宽
+            color = shape.line_color if hasattr(shape, 'line_color') else QColor(0, 0, 0)
+            width = int(getattr(shape, 'line_width', 1))
+            style = getattr(shape, 'line_style', 'solid')
+            style_enum = {
+                'solid': LineStyle.SOLID,
+                '实线': LineStyle.SOLID,
+                'dash': LineStyle.DASH,
+                '虚线': LineStyle.DASH,
+                'dot': LineStyle.DOT,
+                '点线': LineStyle.DOT,
+                'dashdot': LineStyle.DASH_DOT,
+                '点划线': LineStyle.DASH_DOT,
+            }.get(style, LineStyle.SOLID)
+
+            # 简单不考虑画布平移/缩放，因为paintEvent前已应用视觉变换。
+            # 帧缓冲以画布坐标渲染（与交互一致）。
+
+            try:
+                if isinstance(shape, Line):
+                    # 应用旋转/缩放：围绕形状中心
+                    pts = [shape.start_point, shape.end_point]
+                    if getattr(shape, 'rotation', 0) or getattr(shape, 'scale_x', 1) != 1 or getattr(shape, 'scale_y', 1) != 1:
+                        center = get_center_from_bounds(shape.get_bounds())
+                        pts = transform_points(pts, center, getattr(shape, 'rotation', 0), getattr(shape, 'scale_x', 1.0), getattr(shape, 'scale_y', 1.0))
+                    # 应用SSAA缩放因子
+                    x0 = int(round(pts[0].x() * scale))
+                    y0 = int(round(pts[0].y() * scale))
+                    x1 = int(round(pts[1].x() * scale))
+                    y1 = int(round(pts[1].y() * scale))
+                    line_renderer.draw_line(
+                        x0, y0, x1, y1, color,
+                        algorithm=self.line_algorithm,
+                        style=style_enum,
+                        width=int(width * scale),  # 线宽也要缩放
+                    )
+                elif isinstance(shape, Circle):
+                    # 应用旋转/缩放到圆心和半径
+                    center = shape.center
+                    radius = shape.radius
+                    
+                    # 应用变换
+                    scale_x = getattr(shape, 'scale_x', 1.0)
+                    scale_y = getattr(shape, 'scale_y', 1.0)
+                    rotation = getattr(shape, 'rotation', 0)
+                    
+                    # 如果有缩放或旋转，圆可能变成椭圆
+                    if scale_x != 1.0 or scale_y != 1.0 or rotation != 0:
+                        # 将圆转为椭圆处理
+                        rx = int(round(radius * scale_x * scale))
+                        ry = int(round(radius * scale_y * scale))
+                        cx = int(round(center.x() * scale))
+                        cy = int(round(center.y() * scale))
+                        # 注意：旋转的椭圆光栅化比较复杂，暂时忽略旋转
+                        if getattr(shape, 'fill_enabled', False):
+                            fill_color = self._apply_fill_color_with_opacity(shape)
+                            draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, fill_color, filled=True)
+                        draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, color, filled=False)
+                    else:
+                        # 无变换，绘制圆
+                        cx = int(round(center.x() * scale))
+                        cy = int(round(center.y() * scale))
+                        r = int(round(radius * scale))
+                        if getattr(shape, 'fill_enabled', False):
+                            fill_color = self._apply_fill_color_with_opacity(shape)
+                            draw_circle_midpoint(framebuffer, cx, cy, r, fill_color, filled=True)
+                        draw_circle_midpoint(framebuffer, cx, cy, r, color, filled=False)
+                elif isinstance(shape, Ellipse):
+                    # 应用旋转/缩放变换
+                    scale_x = getattr(shape, 'scale_x', 1.0)
+                    scale_y = getattr(shape, 'scale_y', 1.0)
+                    rotation = getattr(shape, 'rotation', 0)
+                    
+                    # 由起止点转为中心和半轴
+                    cx_base = (shape.start_point.x() + shape.end_point.x()) / 2
+                    cy_base = (shape.start_point.y() + shape.end_point.y()) / 2
+                    rx_base = abs(shape.end_point.x() - shape.start_point.x()) / 2
+                    ry_base = abs(shape.end_point.y() - shape.start_point.y()) / 2
+                    
+                    # 应用缩放
+                    rx = int(round(rx_base * scale_x * scale))
+                    ry = int(round(ry_base * scale_y * scale))
+                    cx = int(round(cx_base * scale))
+                    cy = int(round(cy_base * scale))
+                    
+                    # 注意：旋转的椭圆光栅化比较复杂，暂时忽略旋转
+                    if getattr(shape, 'fill_enabled', False):
+                        fill_color = self._apply_fill_color_with_opacity(shape)
+                        draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, fill_color, filled=True)
+                    draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, color, filled=False)
+                elif isinstance(shape, Polygon):
+                    # 填充（扫描线）与边描绘
+                    pts = shape.points
+                    if getattr(shape, 'rotation', 0) or getattr(shape, 'scale_x', 1) != 1 or getattr(shape, 'scale_y', 1) != 1:
+                        center = get_center_from_bounds(shape.get_bounds())
+                        pts = transform_points(pts, center, getattr(shape, 'rotation', 0), getattr(shape, 'scale_x', 1.0), getattr(shape, 'scale_y', 1.0))
+                    # 应用SSAA缩放因子到所有点
+                    scaled_pts = [QPointF(p.x() * scale, p.y() * scale) for p in pts]
+                    # 使用新的填充函数（支持透明度、渐变）
+                    self._fill_polygon_with_properties(shape, scaled_pts, scale, framebuffer)
+                    # 逐边走当前线算法描边
+                    if len(scaled_pts) >= 2:
+                        for i in range(len(scaled_pts)):
+                            p0 = scaled_pts[i]
+                            p1 = scaled_pts[(i + 1) % len(scaled_pts)]
+                            x0 = int(round(p0.x()))
+                            y0 = int(round(p0.y()))
+                            x1 = int(round(p1.x()))
+                            y1 = int(round(p1.y()))
+                            line_renderer.draw_line(
+                                x0, y0, x1, y1, color,
+                                algorithm=self.line_algorithm,
+                                style=style_enum,
+                                width=int(width * scale),
+                            )
+                elif isinstance(shape, Rectangle):
+                    # 转为四边形顶点
+                    x = min(shape.start_point.x(), shape.end_point.x())
+                    y = min(shape.start_point.y(), shape.end_point.y())
+                    w = abs(shape.end_point.x() - shape.start_point.x())
+                    h = abs(shape.end_point.y() - shape.start_point.y())
+                    rect_pts = [
+                        QPointF(x, y), QPointF(x + w, y),
+                        QPointF(x + w, y + h), QPointF(x, y + h)
+                    ]
+                    
+                    # 应用旋转/缩放变换
+                    if getattr(shape, 'rotation', 0) or getattr(shape, 'scale_x', 1) != 1 or getattr(shape, 'scale_y', 1) != 1:
+                        center = get_center_from_bounds(shape.get_bounds())
+                        rect_pts = transform_points(rect_pts, center, getattr(shape, 'rotation', 0), getattr(shape, 'scale_x', 1.0), getattr(shape, 'scale_y', 1.0))
+                    
+                    # 应用SSAA缩放因子
+                    scaled_pts = [QPointF(p.x() * scale, p.y() * scale) for p in rect_pts]
+                    
+                    # 使用新的填充函数（支持透明度、渐变）
+                    self._fill_polygon_with_properties(shape, scaled_pts, scale, framebuffer)
+                    # 边描绘
+                    for i in range(4):
+                        p0 = scaled_pts[i]
+                        p1 = scaled_pts[(i + 1) % 4]
+                        line_renderer.draw_line(
+                            int(round(p0.x())), int(round(p0.y())),
+                            int(round(p1.x())), int(round(p1.y())),
+                            color,
+                            algorithm=self.line_algorithm,
+                            style=style_enum,
+                            width=int(width * scale),
+                        )
+                elif isinstance(shape, Curve):
+                    # 将简化后的路径点作为折线
+                    curve_pts = [QPointF(p[0], p[1]) for p in sample_polyline(shape.points if shape.points else shape.raw_points)]
+                    
+                    # 应用旋转/缩放变换
+                    if getattr(shape, 'rotation', 0) or getattr(shape, 'scale_x', 1) != 1 or getattr(shape, 'scale_y', 1) != 1:
+                        center = get_center_from_bounds(shape.get_bounds())
+                        curve_pts = transform_points(curve_pts, center, getattr(shape, 'rotation', 0), getattr(shape, 'scale_x', 1.0), getattr(shape, 'scale_y', 1.0))
+                    
+                    # 应用SSAA缩放因子并逐段绘制
+                    for i in range(len(curve_pts) - 1):
+                        x0 = int(curve_pts[i].x() * scale)
+                        y0 = int(curve_pts[i].y() * scale)
+                        x1 = int(curve_pts[i + 1].x() * scale)
+                        y1 = int(curve_pts[i + 1].y() * scale)
+                        line_renderer.draw_line(
+                            x0, y0, x1, y1, color,
+                            algorithm=self.line_algorithm,
+                            style=style_enum,
+                            width=int(width * scale),
+                        )
+                elif isinstance(shape, BezierCurve):
+                    # 采样贝塞尔曲线
+                    bezier_pts = [QPointF(p[0], p[1]) for p in sample_bezier4(shape.points, segments=64)]
+                    
+                    # 应用旋转/缩放变换
+                    if getattr(shape, 'rotation', 0) or getattr(shape, 'scale_x', 1) != 1 or getattr(shape, 'scale_y', 1) != 1:
+                        center = get_center_from_bounds(shape.get_bounds())
+                        bezier_pts = transform_points(bezier_pts, center, getattr(shape, 'rotation', 0), getattr(shape, 'scale_x', 1.0), getattr(shape, 'scale_y', 1.0))
+                    
+                    # 应用SSAA缩放因子并逐段绘制
+                    for i in range(len(bezier_pts) - 1):
+                        x0 = int(bezier_pts[i].x() * scale)
+                        y0 = int(bezier_pts[i].y() * scale)
+                        x1 = int(bezier_pts[i + 1].x() * scale)
+                        y1 = int(bezier_pts[i + 1].y() * scale)
+                        line_renderer.draw_line(
+                            x0, y0, x1, y1, color,
+                            algorithm=self.line_algorithm,
+                            style=style_enum,
+                            width=int(width * scale),
+                        )
+                elif isinstance(shape, (Triangle, Pentagon, Hexagon, Star)):
+                    # 将这些预定义形状转换为多边形进行光栅化
+                    polygon_points = self._get_shape_polygon_points(shape)
+                    if polygon_points:
+                        # 应用旋转/缩放变换
+                        if getattr(shape, 'rotation', 0) or getattr(shape, 'scale_x', 1) != 1 or getattr(shape, 'scale_y', 1) != 1:
+                            center = get_center_from_bounds(shape.get_bounds())
+                            polygon_points = transform_points(polygon_points, center, getattr(shape, 'rotation', 0), getattr(shape, 'scale_x', 1.0), getattr(shape, 'scale_y', 1.0))
+                        
+                        # 应用SSAA缩放因子
+                        scaled_pts = [QPointF(p.x() * scale, p.y() * scale) for p in polygon_points]
+                        # 使用新的填充函数（支持透明度、渐变）
+                        self._fill_polygon_with_properties(shape, scaled_pts, scale, framebuffer)
+                        # 边描绘
+                        if len(scaled_pts) >= 2:
+                            for i in range(len(scaled_pts)):
+                                p0 = scaled_pts[i]
+                                p1 = scaled_pts[(i + 1) % len(scaled_pts)]
+                                x0 = int(round(p0.x()))
+                                y0 = int(round(p0.y()))
+                                x1 = int(round(p1.x()))
+                                y1 = int(round(p1.y()))
+                                line_renderer.draw_line(
+                                    x0, y0, x1, y1, color,
+                                    algorithm=self.line_algorithm,
+                                    style=style_enum,
+                                    width=int(width * scale),
+                                )
+                elif isinstance(shape, RoundedRectangle):
+                    # 圆角矩形暂时用传统方式绘制（圆角需要特殊处理）
+                    p = QPainter(framebuffer.image)
+                    shape.draw(p)
+                    p.end()
+                else:
+                    # 其他未实现的图形：使用QPainter直接画到framebuffer上
+                    p = QPainter(framebuffer.image)
+                    # 为了和帧缓冲坐标一致，这里不应用画布平移/缩放，仅按像素绘制
+                    shape.draw(p)
+                    p.end()
+            except Exception as e:
+                print(f"Rasterize error: {e}")
     
     def handle_right_click(self, pos, event):
         """处理右键点击事件"""
