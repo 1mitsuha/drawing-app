@@ -358,11 +358,11 @@ class Line(Shape):
         
         # 绘制起点和终点的控制点
         handle_size = 6
-        painter.drawRect(self.start_point.x() - handle_size//2, 
-                        self.start_point.y() - handle_size//2,
+        painter.drawRect(int(self.start_point.x() - handle_size//2), 
+                        int(self.start_point.y() - handle_size//2),
                         handle_size, handle_size)
-        painter.drawRect(self.end_point.x() - handle_size//2, 
-                        self.end_point.y() - handle_size//2,
+        painter.drawRect(int(self.end_point.x() - handle_size//2), 
+                        int(self.end_point.y() - handle_size//2),
                         handle_size, handle_size)
         
     def is_hit(self, point):
@@ -498,7 +498,7 @@ class Rectangle(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -610,7 +610,7 @@ class Circle(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -728,8 +728,8 @@ class Polygon(Shape):
         
         # 绘制每个顶点的控制点
         for point in self.points:
-            painter.drawRect(point.x() - handle_size//2, 
-                           point.y() - handle_size//2,
+            painter.drawRect(int(point.x() - handle_size//2), 
+                           int(point.y() - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -741,7 +741,7 @@ class Polygon(Shape):
         
         if self.fill_enabled:
             # 如果有填充，检查点是否在多边形内
-            return polygon.containsPoint(point, 1)  # 1 表示 Qt.OddEvenFill
+            return polygon.containsPoint(point, Qt.FillRule.OddEvenFill)
         else:
             # 如果没有填充，检查点是否在边上
             tolerance = max(5, self.line_width + 2)
@@ -890,7 +890,7 @@ class Ellipse(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -1234,7 +1234,7 @@ class Curve(Shape):
         
         # 绘制所有关键点的控制点
         for point in self.points:
-            painter.drawRect(point.x() - handle_size//2, point.y() - handle_size//2,
+            painter.drawRect(int(point.x() - handle_size//2), int(point.y() - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -1393,8 +1393,8 @@ class Text(Shape):
         y_offset = 0
         for line in lines:
             painter.drawText(
-                self.position.x(),
-                self.position.y() + y_offset + metrics.ascent(),
+                int(self.position.x()),
+                int(self.position.y() + y_offset + metrics.ascent()),
                 line
             )
             y_offset += line_height
@@ -1426,7 +1426,7 @@ class Text(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -1591,7 +1591,7 @@ class BezierCurve(Shape):
         for i, point in enumerate(self.points):
             if i % 3 == 0:
                 # 端点使用方形
-                painter.drawRect(point.x() - handle_size//2, point.y() - handle_size//2,
+                painter.drawRect(int(point.x() - handle_size//2), int(point.y() - handle_size//2),
                                handle_size, handle_size)
             else:
                 # 控制点使用圆形
@@ -1762,7 +1762,7 @@ class Triangle(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -1873,7 +1873,7 @@ class Pentagon(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -1984,7 +1984,7 @@ class Hexagon(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -2101,7 +2101,7 @@ class Star(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
@@ -2206,7 +2206,7 @@ class RoundedRectangle(Shape):
         ]
         
         for x, y in handles:
-            painter.drawRect(x - handle_size//2, y - handle_size//2,
+            painter.drawRect(int(x - handle_size//2), int(y - handle_size//2),
                            handle_size, handle_size)
         
     def is_hit(self, point):
