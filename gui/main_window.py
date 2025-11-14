@@ -338,6 +338,8 @@ class MainWindow(QMainWindow):
         
         # 将图层管理器设置到画布
         self.canvas.set_layer_manager(self.layer_manager)
+        # 将画布设置到图层管理器（用于删除图层时删除图形）
+        self.layer_manager.set_canvas(self.canvas)
         
         # 详细属性面板停靠窗口
         self.detailed_property_dock = QDockWidget("详细属性", self)
@@ -571,14 +573,14 @@ class MainWindow(QMainWindow):
             btn = QPushButton(name)
             btn.setIcon(get_toolbar_icon(icon_name))
             btn.setIconSize(QSize(16, 16))
-            btn.setFixedSize(60, 34)
+            btn.setFixedSize(62, 36)
             btn.setStyleSheet("""
                 QPushButton {
                     background-color: #ffffff;
                     border: 1px solid #d1d5db;
                     border-radius: 4px;
-                    padding: 3px 4px;
-                    font-size: 10px;
+                    padding: 2px 3px;
+                    font-size: 8px;
                     font-weight: 500;
                 }
                 QPushButton:hover {
@@ -610,24 +612,24 @@ class MainWindow(QMainWindow):
         """创建绘图工具组"""
         group = QWidget()
         group_layout = QVBoxLayout(group)
-        group_layout.setSpacing(6)
-        group_layout.setContentsMargins(8, 6, 8, 6)
+        group_layout.setSpacing(3)
+        group_layout.setContentsMargins(6, 4, 6, 4)
         
         # 标题
         title_label = QLabel("绘图工具")
         title_label.setStyleSheet("""
             QLabel {
                 font-weight: 600;
-                font-size: 11px;
+                font-size: 9px;
                 color: #374151;
-                margin-bottom: 3px;
+                margin-bottom: 1px;
             }
         """)
         group_layout.addWidget(title_label)
         
-        # 使用网格布局排列按钮
+        # 使用网格布局排列按钮（支持响应式）
         tools_grid = QGridLayout()
-        tools_grid.setSpacing(4)
+        tools_grid.setSpacing(2)
         tools_grid.setContentsMargins(0, 0, 0, 0)
         
         # 创建工具按钮组（互斥）
@@ -651,7 +653,8 @@ class MainWindow(QMainWindow):
             ("文本", "text", "draw_text")
         ]
         
-        # 每行7个按钮
+        # 动态计算列数：根据按钮数量和大小，最少2行
+        # 14个按钮：7列2行 或 8列2行 或 更多列1行
         cols = 7
         for i, (name, icon_name, mode) in enumerate(tools):
             row = i // cols
@@ -659,17 +662,17 @@ class MainWindow(QMainWindow):
             
             btn = QPushButton(name)
             btn.setIcon(get_toolbar_icon(icon_name))
-            btn.setIconSize(QSize(16, 16))
+            btn.setIconSize(QSize(14, 14))
             btn.setCheckable(True)
-            btn.setFixedSize(60, 34)
+            btn.setFixedSize(56, 32)
             btn.mode = mode
             btn.setStyleSheet("""
                 QPushButton {
                     background-color: #ffffff;
                     border: 1px solid #d1d5db;
                     border-radius: 4px;
-                    padding: 3px 4px;
-                    font-size: 10px;
+                    padding: 2px 3px;
+                    font-size: 8px;
                     font-weight: 500;
                 }
                 QPushButton:hover {
@@ -718,7 +721,7 @@ class MainWindow(QMainWindow):
         title_label.setStyleSheet("""
             QLabel {
                 font-weight: 600;
-                font-size: 12px;
+                font-size: 10px;
                 color: #374151;
                 margin-bottom: 3px;
             }
@@ -733,7 +736,7 @@ class MainWindow(QMainWindow):
         # 添加标签
         line_color_label = QLabel("线:")
         line_color_label.setFixedWidth(28)
-        line_color_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        line_color_label.setStyleSheet("font-size: 10px; font-weight: 500;")
         row1_layout.addWidget(line_color_label)
         
         # 线条颜色
@@ -745,7 +748,7 @@ class MainWindow(QMainWindow):
         # 线宽标签
         line_width_label = QLabel("粗:")
         line_width_label.setFixedWidth(28)
-        line_width_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        line_width_label.setStyleSheet("font-size: 10px; font-weight: 500;")
         row1_layout.addWidget(line_width_label)
         
         # 线宽
@@ -753,7 +756,7 @@ class MainWindow(QMainWindow):
         self.line_width_spin.setRange(1, 20)
         self.line_width_spin.setValue(2)
         self.line_width_spin.setFixedSize(55, 32)
-        self.line_width_spin.setStyleSheet("font-size: 12px;")
+        self.line_width_spin.setStyleSheet("font-size: 10px;")
         self.line_width_spin.setToolTip("线条宽度")
         row1_layout.addWidget(self.line_width_spin)
         
@@ -761,7 +764,7 @@ class MainWindow(QMainWindow):
         self.line_style_combo = QComboBox()
         self.line_style_combo.addItems(["实线", "虚线", "点线", "点划线"])
         self.line_style_combo.setFixedSize(70, 32)
-        self.line_style_combo.setStyleSheet("font-size: 12px;")
+        self.line_style_combo.setStyleSheet("font-size: 10px;")
         self.line_style_combo.setToolTip("线条样式")
         row1_layout.addWidget(self.line_style_combo)
         
@@ -777,7 +780,7 @@ class MainWindow(QMainWindow):
         # 填充启用
         self.fill_checkbox = QCheckBox("填充")
         self.fill_checkbox.setFixedHeight(32)
-        self.fill_checkbox.setStyleSheet("font-size: 12px;")
+        self.fill_checkbox.setStyleSheet("font-size: 10px;")
         row2_layout.addWidget(self.fill_checkbox)
         
         # 填充颜色（紧跟填充复选框）
@@ -790,7 +793,7 @@ class MainWindow(QMainWindow):
         # 平滑度标签
         smoothness_label = QLabel("平滑度:")
         smoothness_label.setFixedWidth(50)
-        smoothness_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        smoothness_label.setStyleSheet("font-size: 10px; font-weight: 500;")
         row2_layout.addWidget(smoothness_label)
         
         # 平滑度
@@ -800,14 +803,14 @@ class MainWindow(QMainWindow):
         self.smoothness_spin.setValue(0.5)
         self.smoothness_spin.setDecimals(1)
         self.smoothness_spin.setFixedSize(60, 32)
-        self.smoothness_spin.setStyleSheet("font-size: 12px;")
+        self.smoothness_spin.setStyleSheet("font-size: 10px;")
         self.smoothness_spin.setToolTip("平滑度(用于曲线)")
         row2_layout.addWidget(self.smoothness_spin)
         
         # 网格
         self.grid_checkbox = QCheckBox("网格")
         self.grid_checkbox.setFixedHeight(32)
-        self.grid_checkbox.setStyleSheet("font-size: 12px;")
+        self.grid_checkbox.setStyleSheet("font-size: 10px;")
         row2_layout.addWidget(self.grid_checkbox)
         
         # 添加弹性空间
@@ -822,14 +825,14 @@ class MainWindow(QMainWindow):
         # 画笔类型标签
         brush_label = QLabel("笔:")
         brush_label.setFixedWidth(28)
-        brush_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        brush_label.setStyleSheet("font-size: 10px; font-weight: 500;")
         row3_layout.addWidget(brush_label)
         
         # 画笔类型选择
         self.brush_type_combo = QComboBox()
         self.brush_type_combo.addItems(["铅笔", "钢笔", "毛笔"])
         self.brush_type_combo.setFixedSize(70, 32)
-        self.brush_type_combo.setStyleSheet("font-size: 12px;")
+        self.brush_type_combo.setStyleSheet("font-size: 10px;")
         self.brush_type_combo.setToolTip("画笔类型（用于画笔工具）")
         row3_layout.addWidget(self.brush_type_combo)
         
@@ -837,14 +840,14 @@ class MainWindow(QMainWindow):
         self.font_combo = QComboBox()
         self.font_combo.addItems(["微软雅黑", "宋体", "黑体", "楷体", "Arial"])
         self.font_combo.setFixedSize(90, 32)
-        self.font_combo.setStyleSheet("font-size: 12px;")
+        self.font_combo.setStyleSheet("font-size: 10px;")
         self.font_combo.setToolTip("字体")
         row3_layout.addWidget(self.font_combo)
         
         # 字体大小标签
         font_size_label = QLabel("号:")
         font_size_label.setFixedWidth(28)
-        font_size_label.setStyleSheet("font-size: 12px; font-weight: 500;")
+        font_size_label.setStyleSheet("font-size: 10px; font-weight: 500;")
         row3_layout.addWidget(font_size_label)
         
         # 字体大小
@@ -852,7 +855,7 @@ class MainWindow(QMainWindow):
         self.font_size_spin.setRange(8, 72)
         self.font_size_spin.setValue(16)
         self.font_size_spin.setFixedSize(50, 32)
-        self.font_size_spin.setStyleSheet("font-size: 12px;")
+        self.font_size_spin.setStyleSheet("font-size: 10px;")
         self.font_size_spin.setToolTip("字体大小")
         row3_layout.addWidget(self.font_size_spin)
         
@@ -904,7 +907,7 @@ class MainWindow(QMainWindow):
         title_label.setStyleSheet("""
             QLabel {
                 font-weight: 600;
-                font-size: 12px;
+                font-size: 10px;
                 color: #374151;
                 margin-bottom: 3px;
             }
@@ -917,17 +920,20 @@ class MainWindow(QMainWindow):
         # 线算法选择
         algo_label = QLabel("线算法:")
         algo_label.setFixedWidth(48)
+        algo_label.setStyleSheet("font-size: 10px; font-weight: 500;")
         row_layout.addWidget(algo_label)
 
         self.algo_combo = QComboBox()
         self.algo_combo.addItems(["Bresenham", "DDA", "Wu-AA"])  # 与 LineAlgorithm 对应
         self.algo_combo.setFixedSize(100, 32)
+        self.algo_combo.setStyleSheet("font-size: 10px;")
         self.algo_combo.currentIndexChanged.connect(self.on_algo_changed)
         row_layout.addWidget(self.algo_combo)
 
         # 开关：使用光栅化
         self.raster_enable_checkbox = QCheckBox("启用")
         self.raster_enable_checkbox.setChecked(True)
+        self.raster_enable_checkbox.setStyleSheet("font-size: 10px;")
         self.raster_enable_checkbox.toggled.connect(self.on_raster_enable_toggled)
         row_layout.addWidget(self.raster_enable_checkbox)
 
@@ -939,10 +945,12 @@ class MainWindow(QMainWindow):
         
         ssaa_label = QLabel("反走样:")
         ssaa_label.setFixedWidth(48)
+        ssaa_label.setStyleSheet("font-size: 10px; font-weight: 500;")
         row2_layout.addWidget(ssaa_label)
         
         self.ssaa_checkbox = QCheckBox("SSAA 2x")
         self.ssaa_checkbox.setChecked(False)
+        self.ssaa_checkbox.setStyleSheet("font-size: 10px;")
         self.ssaa_checkbox.setToolTip("超采样反走样：提升边缘平滑度\n仅影响新绘制的图形，已有图形保持原状")
         self.ssaa_checkbox.toggled.connect(self.on_ssaa_toggled)
         row2_layout.addWidget(self.ssaa_checkbox)
@@ -1221,7 +1229,7 @@ class MainWindow(QMainWindow):
         self.canvas.update()
     
     def export_selection(self):
-        """导出选中的图形为PNG"""
+        """导出选中的图形为PNG（支持光栅化）"""
         if not self.canvas.selected_shape:
             self.statusbar.showMessage("❌ 请先选择一个图形", 2000)
             return
@@ -1258,8 +1266,28 @@ class MainWindow(QMainWindow):
             # 平移坐标系
             painter.translate(-bounds.x(), -bounds.y())
             
-            # 绘制图形
-            self.canvas.selected_shape.draw(painter)
+            # 检查图形是否需要光栅化
+            if getattr(self.canvas.selected_shape, 'use_rasterization', False):
+                # 光栅化路径：使用光栅化管线
+                use_ssaa = getattr(self.canvas.selected_shape, 'use_ssaa', False)
+                
+                # 确保帧缓冲尺寸正确
+                self.canvas._ensure_framebuffer_size()
+                
+                # 渲染到帧缓冲
+                self.canvas._rasterize_shapes_to_framebuffer(
+                    [self.canvas.selected_shape], 
+                    use_ssaa=use_ssaa
+                )
+                
+                # 从帧缓冲绘制到导出图像
+                if use_ssaa:
+                    self.canvas.framebuffer_ssaa.draw_image_downsampled(painter)
+                else:
+                    self.canvas.framebuffer_normal.draw_image(painter)
+            else:
+                # 传统路径：直接绘制
+                self.canvas.selected_shape.draw(painter)
             
             painter.end()
             
@@ -1727,41 +1755,50 @@ class MainWindow(QMainWindow):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             
-            # 如果光栅化启用，则使用光栅化管线导出；否则走传统绘制路径
-            if getattr(self.canvas, 'use_rasterization', True):
-                # 光栅化路径：直接把帧缓冲的内容贴图到导出 Image
-                # 先触发一次光栅化渲染（确保帧缓冲是最新的）
-                self.canvas._ensure_framebuffer_size()
-                self.canvas._rasterize_scene_to_framebuffer()
-                # 将帧缓冲内容绘制到导出图像（支持 SSAA）
-                if isinstance(self.canvas.framebuffer, SSAAFramebuffer):
-                    # SSAA 模式：绘制下采样后的图像
-                    self.canvas.framebuffer.draw_image_downsampled(painter)
-                else:
-                    # 普通模式：直接绘制
-                    self.canvas.framebuffer.draw_image(painter)
-            else:
-                # 传统路径：应用变换并逐图形绘制（尊重图层可见性与不透明度）
-                painter.translate(self.canvas.pan_offset.x(), self.canvas.pan_offset.y())
-                painter.scale(self.canvas.zoom_factor, self.canvas.zoom_factor)
+            # 应用视觉变换
+            painter.translate(self.canvas.pan_offset.x(), self.canvas.pan_offset.y())
+            painter.scale(self.canvas.zoom_factor, self.canvas.zoom_factor)
+            
+            # 混合渲染模式：支持光栅化和非光栅化图形共存
+            # 1. 首先渲染所有需要光栅化的图形（按SSAA状态分组）
+            rasterized_shapes = [s for s in self.canvas.shapes_list if getattr(s, 'use_rasterization', False)]
+            if rasterized_shapes:
+                # 分离SSAA和非SSAA图形
+                normal_shapes = [s for s in rasterized_shapes if not getattr(s, 'use_ssaa', False)]
+                ssaa_shapes = [s for s in rasterized_shapes if getattr(s, 'use_ssaa', False)]
                 
-                for shape in self.canvas.shapes_list:
-                    # 检查形状本身的可见性
-                    shape_visible = getattr(shape, 'visible', True)
-                    layer_visible = True
-                    opacity = 1.0
-                    
-                    if self.canvas.layer_manager and hasattr(shape, 'layer_id'):
-                        layer_id = shape.layer_id
-                        layer_visible = self.canvas.layer_manager.get_layer_visibility(layer_id)
-                        # 获取图层不透明度
-                        if layer_id in self.canvas.layer_manager.layers:
-                            opacity = self.canvas.layer_manager.layers[layer_id].opacity
-                    
-                    if shape_visible and layer_visible:
-                        painter.setOpacity(opacity)
-                        shape.draw(painter)
-                        painter.setOpacity(1.0)  # 重置
+                # 渲染非SSAA图形
+                if normal_shapes:
+                    self.canvas._rasterize_shapes_to_framebuffer(normal_shapes, use_ssaa=False)
+                    self.canvas.framebuffer_normal.draw_image(painter)
+                
+                # 渲染SSAA图形
+                if ssaa_shapes:
+                    self.canvas._rasterize_shapes_to_framebuffer(ssaa_shapes, use_ssaa=True)
+                    self.canvas.framebuffer_ssaa.draw_image_downsampled(painter)
+            
+            # 2. 然后渲染所有非光栅化的图形（使用传统QPainter）
+            for shape in self.canvas.shapes_list:
+                # 跳过光栅化图形（已经渲染过了）
+                if getattr(shape, 'use_rasterization', False):
+                    continue
+                
+                # 检查形状本身的可见性
+                shape_visible = getattr(shape, 'visible', True)
+                layer_visible = True
+                opacity = 1.0
+                
+                if self.canvas.layer_manager and hasattr(shape, 'layer_id'):
+                    layer_id = shape.layer_id
+                    layer_visible = self.canvas.layer_manager.get_layer_visibility(layer_id)
+                    # 获取图层不透明度
+                    if layer_id in self.canvas.layer_manager.layers:
+                        opacity = self.canvas.layer_manager.layers[layer_id].opacity
+                
+                if shape_visible and layer_visible:
+                    painter.setOpacity(opacity)
+                    shape.draw(painter)
+                    painter.setOpacity(1.0)  # 重置
             
             painter.end()
             

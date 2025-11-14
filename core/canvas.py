@@ -1286,8 +1286,8 @@ class Canvas(QWidget):
                         # 注意：旋转的椭圆光栅化比较复杂，暂时忽略旋转
                         if getattr(shape, 'fill_enabled', False):
                             fill_color = self._apply_fill_color_with_opacity(shape)
-                            draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, fill_color, filled=True)
-                        draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, color, filled=False)
+                            draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, fill_color, filled=True, width=int(width * scale))
+                        draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, color, filled=False, width=int(width * scale))
                     else:
                         # 无变换，绘制圆
                         cx = int(round(center.x() * scale))
@@ -1295,8 +1295,8 @@ class Canvas(QWidget):
                         r = int(round(radius * scale))
                         if getattr(shape, 'fill_enabled', False):
                             fill_color = self._apply_fill_color_with_opacity(shape)
-                            draw_circle_midpoint(framebuffer, cx, cy, r, fill_color, filled=True)
-                        draw_circle_midpoint(framebuffer, cx, cy, r, color, filled=False)
+                            draw_circle_midpoint(framebuffer, cx, cy, r, fill_color, filled=True, width=int(width * scale))
+                        draw_circle_midpoint(framebuffer, cx, cy, r, color, filled=False, width=int(width * scale))
                 elif isinstance(shape, Ellipse):
                     # 应用旋转/缩放变换
                     scale_x = getattr(shape, 'scale_x', 1.0)
@@ -1318,8 +1318,8 @@ class Canvas(QWidget):
                     # 注意：旋转的椭圆光栅化比较复杂，暂时忽略旋转
                     if getattr(shape, 'fill_enabled', False):
                         fill_color = self._apply_fill_color_with_opacity(shape)
-                        draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, fill_color, filled=True)
-                    draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, color, filled=False)
+                        draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, fill_color, filled=True, width=int(width * scale))
+                    draw_ellipse_midpoint(framebuffer, cx, cy, rx, ry, color, filled=False, width=int(width * scale))
                 elif isinstance(shape, Polygon):
                     # 填充（扫描线）与边描绘
                     pts = shape.points

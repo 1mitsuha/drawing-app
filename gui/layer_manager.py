@@ -120,9 +120,14 @@ class LayerManager(QWidget):
         self.layers = {}  # 图层ID -> LayerItem
         self.next_layer_id = 1
         self.active_layer_id = None
+        self.canvas = None  # 画布引用，由外部设置
         
         self.setup_ui()
         self.create_default_layer()
+    
+    def set_canvas(self, canvas):
+        """设置画布引用"""
+        self.canvas = canvas
         
     def setup_ui(self):
         layout = QVBoxLayout()
@@ -250,7 +255,7 @@ class LayerManager(QWidget):
             self.layer_list.itemSelectionChanged.connect(self.on_selection_changed)
         
     def remove_layer(self):
-        """删除选中的图层"""
+        """删除选中的图层及其上的所有图形"""
         current_item = self.layer_list.currentItem()
         if not current_item or len(self.layers) <= 1:
             QMessageBox.warning(self, "警告", "至少需要保留一个图层！")
@@ -261,11 +266,21 @@ class LayerManager(QWidget):
         # 确认删除
         reply = QMessageBox.question(
             self, "确认删除", 
-            f"确定要删除图层 '{current_item.layer_name}' 吗？",
+            f"确定要删除图层 '{current_item.layer_name}' 吗？\n（该图层上的所有图形也将被删除）",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         
         if reply == QMessageBox.StandardButton.Yes:
+            # 删除该图层上的所有图形
+            # 需要从canvas中删除属于该图层的所有图形
+            if hasattr(self, 'canvas') and self.canvas:
+                # 过滤出不属于该图层的图形
+                self.canvas.shapes_list = [
+                    shape for shape in self.canvas.shapes_list 
+                    if not hasattr(shape, 'layer_id') or shape.layer_id != layer_id
+                ]
+                self.canvas.update()
+            
             # 从列表中移除
             row = self.layer_list.row(current_item)
             self.layer_list.takeItem(row)

@@ -19,7 +19,7 @@ def _plot_circle_points(cx: int, cy: int, x: int, y: int) -> Iterable[Tuple[int,
 	yield cx - y, cy - x
 
 
-def draw_circle_midpoint(fb: Framebuffer, cx: int, cy: int, r: int, color: QColor, filled: bool = False):
+def draw_circle_midpoint(fb: Framebuffer, cx: int, cy: int, r: int, color: QColor, filled: bool = False, width: int = 1):
 	"""中点圆算法（Midpoint Circle）。
 
 	参数:
@@ -28,6 +28,7 @@ def draw_circle_midpoint(fb: Framebuffer, cx: int, cy: int, r: int, color: QColo
 		r: 半径
 		color: 颜色
 		filled: 是否填充
+		width: 线条宽度（仅在非填充模式下使用）
 	"""
 	r = max(0, int(round(r)))
 	if r == 0:
@@ -49,7 +50,22 @@ def draw_circle_midpoint(fb: Framebuffer, cx: int, cy: int, r: int, color: QColo
 				fb.set_pixel(xi, cy - x, color)
 		else:
 			for px, py in _plot_circle_points(cx, cy, x, y):
-				fb.set_pixel(px, py, color)
+				for w in range(width):
+					offset = w - (width - 1) // 2
+					if x != 0 or y != 0:
+						dx = px - cx
+						dy = py - cy
+						dist = (dx*dx + dy*dy) ** 0.5
+						if dist > 0:
+							ux = dx / dist
+							uy = dy / dist
+							ox = int(round(ux * offset))
+							oy = int(round(uy * offset))
+							fb.set_pixel(px + ox, py + oy, color)
+						else:
+							fb.set_pixel(px, py, color)
+					else:
+						fb.set_pixel(px, py, color)
 
 		# 更新判别式
 		if d < 0:
@@ -68,13 +84,16 @@ def draw_ellipse_midpoint(
 	ry: int,
 	color: QColor,
 	filled: bool = False,
+	width: int = 1,
 ):
 	"""中点椭圆算法（Midpoint Ellipse）。
 
 	参数:
 		cx, cy: 椭圆中心
 		rx, ry: x/y 方向半轴
+		color: 颜色
 		filled: 是否填充
+		width: 线条宽度（仅在非填充模式下使用）
 	"""
 	rx = max(0, int(round(rx)))
 	ry = max(0, int(round(ry)))
@@ -97,10 +116,23 @@ def draw_ellipse_midpoint(
 				fb.set_pixel(xi, cy + y, color)
 				fb.set_pixel(xi, cy - y, color)
 		else:
-			fb.set_pixel(cx + x, cy + y, color)
-			fb.set_pixel(cx - x, cy + y, color)
-			fb.set_pixel(cx + x, cy - y, color)
-			fb.set_pixel(cx - x, cy - y, color)
+			# 非填充模式：使用线宽绘制椭圆的4个对称点
+			points = [(cx + x, cy + y), (cx - x, cy + y), (cx + x, cy - y), (cx - x, cy - y)]
+			for px, py in points:
+				for w in range(width):
+					offset = w - (width - 1) // 2
+					# 计算径向偏移
+					dx_rad = px - cx
+					dy_rad = py - cy
+					dist = (dx_rad*dx_rad + dy_rad*dy_rad) ** 0.5
+					if dist > 0:
+						ux = dx_rad / dist
+						uy = dy_rad / dist
+						ox = int(round(ux * offset))
+						oy = int(round(uy * offset))
+						fb.set_pixel(px + ox, py + oy, color)
+					else:
+						fb.set_pixel(px, py, color)
 
 		if d1 < 0:
 			x += 1
@@ -126,10 +158,23 @@ def draw_ellipse_midpoint(
 				fb.set_pixel(xi, cy + y, color)
 				fb.set_pixel(xi, cy - y, color)
 		else:
-			fb.set_pixel(cx + x, cy + y, color)
-			fb.set_pixel(cx - x, cy + y, color)
-			fb.set_pixel(cx + x, cy - y, color)
-			fb.set_pixel(cx - x, cy - y, color)
+			# 非填充模式：使用线宽绘制椭圆的4个对称点
+			points = [(cx + x, cy + y), (cx - x, cy + y), (cx + x, cy - y), (cx - x, cy - y)]
+			for px, py in points:
+				for w in range(width):
+					offset = w - (width - 1) // 2
+					# 计算径向偏移
+					dx_rad = px - cx
+					dy_rad = py - cy
+					dist = (dx_rad*dx_rad + dy_rad*dy_rad) ** 0.5
+					if dist > 0:
+						ux = dx_rad / dist
+						uy = dy_rad / dist
+						ox = int(round(ux * offset))
+						oy = int(round(uy * offset))
+						fb.set_pixel(px + ox, py + oy, color)
+					else:
+						fb.set_pixel(px, py, color)
 
 		if d2 < 0:
 			y += 1
